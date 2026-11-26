@@ -207,3 +207,148 @@ describe('WebCrypto interop (what the browser actually does)', () => {
     expect(app.user('u_sara').balance).toBe(249300);
   });
 });
+
+// ---------------- follow-up changes ----------------
+import { lookupIndicator } from '../registry';
+const adminPost = (a: Awaited<ReturnType<typeof startApp>>, path: string, body?: unknown) =>
+  fetch(a.base + path, { method: 'POST', headers: { 'X-Admin-Token': a.cfg.adminToken, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, json: await r.json() }));
+const feed = (a: Awaited<ReturnType<typeof startApp>>) => fetch(a.base + '/api/admin/feed', { headers: { 'X-Admin-Token': a.cfg.adminToken } }).then((r) => r.json()) as Promise<any>;
+/** Attacker diverts Sara: adds the mule payee, sends Rs. 90,000 in the shadow. Returns the case's session id. */
+async function divertSara(a: Awaited<ReturnType<typeof startApp>>) {
+  const atk = a.agent('203.0.113.77');
+  await atk.login('sara', 'demo1234');
+  const code = await atk.latestCode('sara');
+  const add = await atk.call('POST', '/api/payees', { account: 'ACC-9981-MULE', name: 'Rent', otp: code });
+  await atk.call('POST', '/api/transfer', { payeeId: add.json.payee.id, amount: 90000, currency: 'PKR', reference: 'x', otp: code });
+  return { atk, sessionId: (await feed(a)).cases[0].sessionId as string };
+}
+
+describe('1. honey endpoint and trusted devices', () => {
+  it('a trusted device touching the hidden control right after login gets a 403, not a diversion', async () => {
+    app = await startApp();
+    const a = app.agent();
+    await a.login('sara', 'demo1234');
+    await a.enrollTrusted(); // no clock advance: fast_commit is active too
+    const r = await a.call('POST', '/api/honey/touch');
+    expect(r.status).toBe(403);
+    expect(app.user('u_sara').locked).toBe(0);
+    expect(app.events('diversion')).toHaveLength(0);
+  });
+  it('an unproven session touching it is still diverted', async () => {
+    app = await startApp();
+    const bot = app.agent('203.0.113.77');
+    await bot.login('sara', 'demo1234');
+    expect((await bot.call('POST', '/api/honey/touch')).status).toBe(200);
+    expect(app.user('u_sara').locked).toBe(1);
+  });
+});
+
+describe('2. held payments queue', () => {
+  it('Release moves the money; Reject never does', async () => {
+    app = await startApp({ verifier: () => { throw new Error('boom'); } });
+    const a = app.agent();
+    await a.login('sara', 'demo1234');
+    await a.enrollTrusted();
+    app.advance(60_000);
+    await a.call('POST', '/api/transfer', xfer('b_s_ali', 2000, {}));
+    await a.call('POST', '/api/transfer', xfer('b_s_hira', 1500, {}));
+    const held = (await feed(app)).held;
+    expect(held).toHaveLength(2);
+    expect(held.find((h: any) => h.amount === 2000).payee).toBe('Ali');
+    expect((await adminPost(app, `/api/admin/held/${held.find((h: any) => h.amount === 2000).id}/release`)).status).toBe(200);
+    expect(app.user('u_sara').balance).toBe(248000);
+    expect((await adminPost(app, `/api/admin/held/${held.find((h: any) => h.amount === 1500).id}/reject`)).status).toBe(200);
+    expect(app.user('u_sara').balance).toBe(248000);
+    expect((await feed(app)).held).toHaveLength(0);
+    expect((await adminPost(app, `/api/admin/held/${held[0].id}/release`)).status).toBe(404); // cannot release twice
+  });
+  it('Release refuses while the account is locked', async () => {
+    app = await startApp({ verifier: () => { throw new Error('boom'); } });
+    const a = app.agent();
+    await a.login('sara', 'demo1234');
+    await a.enrollTrusted();
+    await a.call('POST', '/api/transfer', xfer('b_s_ali', 2000, {}));
+    app.db.prepare('UPDATE users SET locked=1').run();
+    const id = (await feed(app)).held[0].id;
+    expect((await adminPost(app, `/api/admin/held/${id}/release`)).status).toBe(423);
+  });
+});
+
+describe('3. review a diverted session', () => {
+  it('legitimate + replay: unlocks, clears the indicator, sends the shadow transfer for real, ends the session', async () => {
+    app = await startApp();
+    const { atk, sessionId } = await divertSara(app);
+    expect(app.user('u_sara').locked).toBe(1);
+    expect(lookupIndicator(app.db, app.cfg, 'ACC-9981-MULE', app.now())).not.toBeNull();
+    const r = await adminPost(app, `/api/admin/cases/${sessionId}/review`, { decision: 'legitimate', replay: true });
+    expect(r.status).toBe(200);
+    const u = app.user('u_sara');
+    expect(u.locked).toBe(0);
+    expect(u.balance).toBe(160000);
+    expect(lookupIndicator(app.db, app.cfg, 'ACC-9981-MULE', app.now())).toBeNull();
+    expect(all(app.db, "SELECT * FROM ledger_real WHERE payeeAccount='ACC-9981-MULE' AND status='completed'")).toHaveLength(1);
+    expect(all(app.db, "SELECT status FROM ledger_shadow")[0].status).toBe('replayed');
+    expect((await atk.call('GET', '/api/me')).status).toBe(401); // session ended
+    expect((await feed(app)).saved).toBe(0); // the replayed amount no longer counts as saved
+    expect((await adminPost(app, `/api/admin/cases/${sessionId}/review`, { decision: 'legitimate' })).status).toBe(409); // cannot be reviewed twice
+  });
+  it('legitimate without replay: unlocks and clears, but nothing is sent', async () => {
+    app = await startApp();
+    const { sessionId } = await divertSara(app);
+    await adminPost(app, `/api/admin/cases/${sessionId}/review`, { decision: 'legitimate' });
+    expect(app.user('u_sara').locked).toBe(0);
+    expect(app.user('u_sara').balance).toBe(250000);
+    expect(all(app.db, "SELECT status FROM ledger_shadow")[0].status).toBe('dismissed');
+  });
+  it('confirmed fraud: indicator stays, account stays locked, shadow written off', async () => {
+    app = await startApp();
+    const { sessionId } = await divertSara(app);
+    await adminPost(app, `/api/admin/cases/${sessionId}/review`, { decision: 'fraud' });
+    expect(app.user('u_sara').locked).toBe(1);
+    expect(lookupIndicator(app.db, app.cfg, 'ACC-9981-MULE', app.now())).not.toBeNull();
+    expect(all(app.db, "SELECT status FROM ledger_shadow")[0].status).toBe('confirmed_fraud');
+  });
+});
+
+describe('4. customer hold screen', () => {
+  it('a locked customer can ask for a review; the reply never mentions decoys or shadow sessions', async () => {
+    app = await startApp();
+    await divertSara(app); // locks Sara's real account
+    const { a, ali } = await trustedSara(app);
+    const proof = await a.approve('transfer', 'sara', { payeeId: ali.id, amount: 1000, reference: 'test' });
+    const blocked = await a.call('POST', '/api/transfer', xfer(ali.id, 1000, proof));
+    expect(blocked.status).toBe(423);
+    const r = await a.call('POST', '/api/hold-cases', { message: 'I did not do anything unusual' });
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.json).toLowerCase()).not.toMatch(/decoy|shadow|honey|divert/);
+    const again = await a.call('POST', '/api/hold-cases', {});
+    expect(again.json.caseId).toBe(r.json.caseId); // idempotent while open
+    expect((await a.call('GET', '/api/hold-cases/mine')).json.status).toBe('open');
+    expect((await feed(app)).holdCases[0].userName).toBe('Sara');
+    await adminPost(app, `/api/admin/hold-cases/${r.json.caseId}/close`);
+    expect((await a.call('GET', '/api/hold-cases/mine')).json.status).toBe('closed');
+  });
+});
+
+describe('5. delayed indicator for already-saved payees', () => {
+  it('diverting a transfer to a saved payee holds the indicator back, then it goes live', async () => {
+    app = await startApp();
+    const atk = app.agent('203.0.113.77');
+    await atk.login('sara', 'demo1234');
+    const code = await atk.latestCode('sara');
+    const ali = (await atk.call('GET', '/api/beneficiaries')).json.beneficiaries.find((b: any) => b.name === 'Ali');
+    const r = await atk.call('POST', '/api/transfer', { payeeId: ali.id, amount: 1000, currency: 'PKR', reference: 'x', otp: code });
+    expect(r.status).toBe(200); // still diverted
+    expect(app.events('indicator_delayed')).toHaveLength(1);
+    expect(lookupIndicator(app.db, app.cfg, 'ACC-1002-ALI', app.now())).toBeNull();
+    expect((await feed(app)).indicators[0].state).toBe('pending');
+    app.advance(61_000);
+    expect(lookupIndicator(app.db, app.cfg, 'ACC-1002-ALI', app.now())).not.toBeNull();
+  });
+  it('a brand-new payee (not in the saved list) is published immediately', async () => {
+    app = await startApp();
+    await divertSara(app);
+    expect(lookupIndicator(app.db, app.cfg, 'ACC-9981-MULE', app.now())).not.toBeNull();
+    expect(app.events('indicator_delayed')).toHaveLength(0);
+  });
+});

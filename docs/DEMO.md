@@ -22,3 +22,7 @@ Setup: `DEMO_MODE=true npm start`. Open `/` in a narrow window (customer app + S
 ## Reset between runs
 
 Lab: *Reset demo data*. If you only ran Scenario A, press *Unlock* on Sara in the console.
+
+## Bonus: "what if you're wrong?" (30 s, good for Q&A)
+
+After Scenario A, in the console: *Cases* → **Customer verified: unlock + clear** (or **…and replay transfers**). The account unlocks, the indicator clears, and bankB would allow the payee again. For a payment held by a verifier failure, use *Held payments* → Release or Reject.

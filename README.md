@@ -27,7 +27,7 @@ DEMO_MODE=true npm start        # http://localhost:3000
 Dev with hot reload: `npm run dev:server` (port 3000) and `npm run dev:web` (port 5173, proxies `/api`).
 Tests: `npm test`. Types: `npm run typecheck`. Attack scripts from the CLI: `SIM_BASE_URL=http://localhost:3000 npm run sim -- all`.
 
-Env vars: `PORT`, `REGISTRY_SECRET`, `OTP_SECRET`, `DEMO_MODE`, `COOLING_SECONDS` (default 30), plus optional `ADMIN_TOKEN`, `DB_PATH`. Outside demo mode, unset secrets are random per boot (with a warning). The SQLite DB is in memory by default and re-seeded on every boot.
+Env vars: `PORT`, `REGISTRY_SECRET`, `OTP_SECRET`, `DEMO_MODE`, `COOLING_SECONDS` (default 30), plus optional `ADMIN_TOKEN`, `DB_PATH` and `INDICATOR_DELAY_SECONDS` (default 60). Outside demo mode, unset secrets are random per boot (with a warning). The SQLite DB is in memory by default and re-seeded on every boot.
 
 Demo logins (synthetic): `sara` (bankA, Rs. 250,000) and `bilal` (bankB), password `demo1234`. The attacker's mule account is `ACC-9981-MULE`.
 
@@ -54,6 +54,14 @@ Signals. Hard: `otp_context_mismatch`, `replay`, `sig_invalid`, `payload_mismatc
 
 If the verifier throws, Police degrades: transfers up to Rs. 5,000 are held for review (no money moves), anything larger or any other change is refused. It never fails open.
 
+## When Police is wrong (recovery paths)
+
+- **Held payments.** If the verifier fails, payments up to Rs. 5,000 are held and no money moves. The console's *Held payments* card has **Release** (applies the real transfer, refused if the account is locked or the payee is flagged) and **Reject**.
+- **Review a diverted session.** In *Cases*, after staff confirm the customer's identity out of band: **Customer verified** unlocks the account and clears the indicators; **…and replay transfers** also sends the shadow transfers for real and keeps payees added in that session; **Confirm fraud** keeps the indicator and the lock. Either way the diverted session ends, and a case can only be reviewed once.
+- **"Why is my account on hold?"** A customer who hits the hold message can open this screen and send a request to staff (*Customer hold requests* in the console). The wording never mentions decoys or shadow sessions.
+- **Delayed indicators.** If the payee in a diverted request was already saved by the customer, the indicator is held back for `INDICATOR_DELAY_SECONDS` before other banks see it, so one odd session cannot instantly blacklist a real contact. New payees are flagged immediately.
+- **Honey control and trusted devices.** A trusted device that touches the hidden control gets an honest 403, not a diversion.
+
 ## Layout
 
 `/server` API, verifier (`intent.ts`), OTP binding (`otp.ts`), router (`router.ts`), registry, shadow ledger. `/web` customer app, admin console, attacker lab. `/sim` attack scripts (also what `/lab` runs). `/docs` demo script. Tests in `server/__tests__`.
@@ -73,5 +81,6 @@ All application code was written for this project. External libraries:
 - Secure-hardware key storage is **simulated**. The key is a non-extractable WebCrypto key in IndexedDB, not a Secure Enclave, StrongBox or hardware token.
 - Malware that controls the signing screen can still obtain a **genuine signature** on what the user sees. Police ties the signature to the displayed fields; it cannot tell that the user was deceived about them.
 - Customers who **knowingly approve** a scam are only partly covered. Context binding and the cooling period help, but a customer who is coached into signing a real intent will pass the verifier.
+- **Recovery is manual.** Reviewing a case relies on staff verifying the customer out of band; the prototype does not model that check, a password reset after confirmed fraud, or customer notification.
 - **SMS is simulated.** The inbox endpoint (`/api/sms/:username`) exists only to make the demo visible and would not exist in production. Network-change detection is simulated with a header, and there is no login rate limiting beyond OTP attempt caps.
 - **Legal questions need counsel**: serving decoy (shadow) sessions to suspected attackers, and sharing cross-bank flags (even as HMACs), raise liability, privacy and data-protection issues that this prototype does not resolve.

@@ -20,15 +20,16 @@ CREATE TABLE IF NOT EXISTS intents (nonce TEXT PRIMARY KEY, hash TEXT, sessionId
 CREATE TABLE IF NOT EXISTS ledger_real (id TEXT PRIMARY KEY, userId TEXT, payee TEXT, payeeAccount TEXT, amount REAL, reference TEXT,
   status TEXT, sessionId TEXT, createdAt INTEGER);
 CREATE TABLE IF NOT EXISTS ledger_shadow (id TEXT PRIMARY KEY, userId TEXT, sessionId TEXT, payee TEXT, payeeAccount TEXT, amount REAL,
-  reference TEXT, createdAt INTEGER);
+  reference TEXT, createdAt INTEGER, status TEXT DEFAULT 'diverted');
 CREATE TABLE IF NOT EXISTS beneficiaries (id TEXT PRIMARY KEY, userId TEXT, name TEXT, account TEXT, note TEXT, isDecoy INTEGER DEFAULT 0,
   sessionId TEXT, createdAt INTEGER);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, type TEXT, userId TEXT, sessionId TEXT, bankId TEXT,
   signals TEXT DEFAULT '[]', amount REAL DEFAULT 0, detail TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS indicators (hmac TEXT, type TEXT, confidence REAL, expiresAt INTEGER, bankId TEXT, signature TEXT,
-  status TEXT, createdAt INTEGER, PRIMARY KEY (hmac, bankId));
+  status TEXT, createdAt INTEGER, activeAfter INTEGER DEFAULT 0, PRIMARY KEY (hmac, bankId));
 CREATE TABLE IF NOT EXISTS appeals (id INTEGER PRIMARY KEY AUTOINCREMENT, indicatorHmac TEXT, account TEXT, message TEXT, contact TEXT,
   status TEXT DEFAULT 'open', createdAt INTEGER);
+CREATE TABLE IF NOT EXISTS hold_cases (id INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT, sessionId TEXT, message TEXT, status TEXT DEFAULT 'open', createdAt INTEGER);
 CREATE TABLE IF NOT EXISTS sms (id INTEGER PRIMARY KEY AUTOINCREMENT, userId TEXT, sessionId TEXT, body TEXT, createdAt INTEGER);
 `;
 
@@ -40,7 +41,7 @@ export function openDb(path = ':memory:'): DB {
 
 export const DEMO_PASSWORD = 'demo1234';
 export const MULE_ACCOUNT = 'ACC-9981-MULE';
-const TABLES = ['users', 'devices', 'sessions', 'otps', 'intents', 'ledger_real', 'ledger_shadow', 'beneficiaries', 'events', 'indicators', 'appeals', 'sms'];
+const TABLES = ['users', 'devices', 'sessions', 'otps', 'intents', 'ledger_real', 'ledger_shadow', 'beneficiaries', 'events', 'indicators', 'appeals', 'hold_cases', 'sms'];
 
 /** Wipe everything and insert synthetic demo data. */
 export function resetAndSeed(db: DB, now = Date.now()) {

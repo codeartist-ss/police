@@ -263,7 +263,7 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
       if (otp?.ok) markOtpUsed(db, otp.id);
       if (kind === 'transfer') {
         const id = 'TX-' + crypto.randomBytes(4).toString('hex').toUpperCase();
-        run(db, 'INSERT INTO ledger_shadow VALUES (?,?,?,?,?,?,?,?)', id, user.id, sess.id, e.payeeRow?.name ?? '', e.rec.payee, e.rec.amount, e.rec.reference, c.now());
+        run(db, 'INSERT INTO ledger_shadow(id,userId,sessionId,payee,payeeAccount,amount,reference,createdAt) VALUES (?,?,?,?,?,?,?,?)', id, user.id, sess.id, e.payeeRow?.name ?? '', e.rec.payee, e.rec.amount, e.rec.reference, c.now());
         logEvent({ type: 'diverted_transfer', userId: user.id, sessionId: sess.id, bankId: user.bankId, signals, amount: e.rec.amount, detail: `${rs(e.rec.amount)} to ${e.rec.payee} held in shadow ledger` });
         extra = { id, balance: balanceFor(sess, user) };
       } else if (kind === 'payee_add') {
@@ -271,7 +271,13 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
         run(db, 'INSERT INTO beneficiaries VALUES (?,?,?,?,?,0,?,?)', id, user.id, e.rec.reference, e.rec.payee, 'Added payee', sess.id, c.now());
         extra = { payee: { id, name: e.rec.reference, account: viewModeOf(sess) === 'full' ? e.rec.payee : maskAcct(e.rec.payee) } };
       } else extra = { dailyLimit: e.rec.amount };
-      if (kind !== 'limit_change' && !e.decoy) publishIndicator(db, cfg, { bankId: user.bankId, account: e.rec.payee, now: c.now() });
+      if (kind !== 'limit_change' && !e.decoy) {
+        // 5. A payee the customer already had saved is held back briefly, so one odd session can't instantly blacklist a real contact.
+        const known = !!get(db, 'SELECT 1 x FROM beneficiaries WHERE userId=? AND account=? AND sessionId IS NULL AND isDecoy=0', user.id, e.rec.payee);
+        const delayMs = known ? cfg.indicatorDelaySeconds * 1000 : 0;
+        publishIndicator(db, cfg, { bankId: user.bankId, account: e.rec.payee, now: c.now(), delayMs });
+        if (delayMs) logEvent({ type: 'indicator_delayed', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `saved payee ${e.rec.payee}: indicator held back ${cfg.indicatorDelaySeconds}s` });
+      }
     })();
     res.json(successShape(kind, sess, user, extra));
   }
@@ -280,7 +286,7 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
     logEvent({ type: 'verifier_degraded', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: String((err as Error)?.message ?? err) });
     if (kind === 'transfer' && e.rec.amount <= DEGRADED_LIMIT) {
       const id = 'TX-' + crypto.randomBytes(4).toString('hex').toUpperCase();
-      run(db, "INSERT INTO ledger_real VALUES (?,?,?,?,?,?, 'held', ?, ?)", id, user.id, '', e.rec.payee, e.rec.amount, e.rec.reference, sess.id, c.now());
+      run(db, "INSERT INTO ledger_real VALUES (?,?,?,?,?,?, 'held', ?, ?)", id, user.id, e.payeeRow?.name ?? '', e.rec.payee, e.rec.amount, e.rec.reference, sess.id, c.now());
       res.status(202).json({ ok: true, status: 'held', reference: id, message: 'Your payment is on hold for a quick safety review. No money has moved yet.' }); return;
     }
     res.status(503).json({ error: 'degraded', message: `Safety checks are temporarily limited. Payments are capped at ${rs(DEGRADED_LIMIT)} and held for review; other changes are paused.` });
@@ -367,7 +373,7 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
   app.post('/api/honey/touch', auth, (req, res) => {
     const { sess, user } = req as any;
     const trusted = getDevice(sess.deviceId)?.state === 'trusted';
-    const d = route({ sessionClass: sess.class, proven: false, hard: ['honey_touch'], soft: softSignals(req, sess, user, trusted) });
+    const d = route({ sessionClass: sess.class, proven: trusted, hard: ['honey_touch'], soft: softSignals(req, sess, user, trusted) });
     logEvent({ type: 'honey_touch', userId: user.id, sessionId: sess.id, bankId: user.bankId, signals: d.signals, detail: 'hidden control used' });
     if (d.outcome === 'shadow') {
       if (sess.class !== 'shadow') {
@@ -397,7 +403,7 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
   app.get('/api/admin/feed', admin, (_req, res) => {
     const evs = (rows: Row[]) => rows.map((e) => ({ ...e, signals: JSON.parse(e.signals) }));
     const alerts = evs(all(db, 'SELECT * FROM events ORDER BY id DESC LIMIT 60'));
-    const saved = get(db, "SELECT COALESCE(SUM(amount),0) s FROM events WHERE type IN ('diverted_transfer','request_rejected','blocked_transfer')")!.s;
+    const saved = get(db, "SELECT COALESCE(SUM(amount),0) s FROM events WHERE type IN ('diverted_transfer','request_rejected','blocked_transfer','replayed_transfer')")!.s;
     const caseEvents = evs(all(db, "SELECT * FROM events WHERE sessionId IS NOT NULL AND type IN ('diversion','request_rejected','honey_touch','diverted_transfer','otp_context_mismatch') ORDER BY id"));
     const cases = new Map<string, Row>();
     for (const e of caseEvents) {
@@ -408,13 +414,20 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
       cases.set(e.sessionId, k);
     }
     const users = all(db, 'SELECT id,name,bankId,locked FROM users');
+    const reviewed = new Map<string, Row>(all(db, "SELECT * FROM events WHERE type='case_reviewed'").map((e) => [e.sessionId, e]));
     res.json({
       now: c.now(), saved, alerts,
-      cases: [...cases.values()].map((k) => ({ ...k, signals: [...k.signals], user: users.find((u) => u.id === k.userId)?.name ?? '' })).reverse(),
-      indicators: all(db, 'SELECT hmac,type,confidence,expiresAt,bankId,status,createdAt FROM indicators ORDER BY createdAt DESC').map((i) => ({ ...i, hmac: i.hmac.slice(0, 16) })),
+      cases: [...cases.values()].map((k) => {
+        const rev = reviewed.get(k.sessionId);
+        return { ...k, signals: [...k.signals], user: users.find((u) => u.id === k.userId)?.name ?? '', reviewed: !!rev, reviewNote: rev?.detail ?? '' };
+      }).reverse(),
+      indicators: all(db, 'SELECT hmac,type,confidence,expiresAt,bankId,status,createdAt,activeAfter FROM indicators ORDER BY createdAt DESC')
+        .map((i) => ({ ...i, hmac: i.hmac.slice(0, 16), state: i.status === 'active' && i.activeAfter > c.now() ? 'pending' : i.status })),
+      held: all(db, "SELECT l.id, l.userId, u.name userName, l.payee, l.payeeAccount, l.amount, l.reference, l.createdAt FROM ledger_real l JOIN users u ON u.id=l.userId WHERE l.status='held' ORDER BY l.createdAt DESC"),
+      holdCases: all(db, 'SELECT h.*, u.name userName FROM hold_cases h JOIN users u ON u.id=h.userId ORDER BY h.id DESC LIMIT 20'),
       appeals: all(db, 'SELECT * FROM appeals ORDER BY id DESC'),
       users: users.map((u) => ({ ...u, locked: !!u.locked })),
-      shadow: all(db, 'SELECT id,userId,payee,payeeAccount,amount,createdAt FROM ledger_shadow ORDER BY createdAt DESC LIMIT 10'),
+      shadow: all(db, 'SELECT id,userId,payee,payeeAccount,amount,createdAt,status FROM ledger_shadow ORDER BY createdAt DESC LIMIT 10'),
     });
   });
 
@@ -430,6 +443,90 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
   app.post('/api/admin/users/:id/unlock', admin, (req, res) => {
     run(db, 'UPDATE users SET locked=0 WHERE id=?', String(req.params.id));
     logEvent({ type: 'account_unlocked', userId: String(req.params.id), detail: 'unlocked by bank staff' });
+    res.json({ ok: true });
+  });
+
+
+  // ---------- 2. held payments queue ----------
+  app.post('/api/admin/held/:id/release', admin, (req, res) => {
+    const row = get(db, "SELECT * FROM ledger_real WHERE id=? AND status='held'", String(req.params.id));
+    if (!row) { res.status(404).json({ error: 'not_found', message: 'No such held payment.' }); return; }
+    const user = get(db, 'SELECT * FROM users WHERE id=?', row.userId)!;
+    if (user.locked) { res.status(423).json({ error: 'account_locked', message: 'Unlock the account before releasing payments.' }); return; }
+    if (BANKS[user.bankId]?.checksRegistry && lookupIndicator(db, cfg, row.payeeAccount, c.now())) { res.status(409).json({ error: 'payee_flagged', message: 'The payee is flagged in the shared registry.' }); return; }
+    if (row.amount > user.balance) { res.status(400).json({ error: 'bad_request', message: 'Insufficient funds.' }); return; }
+    db.transaction(() => {
+      run(db, 'UPDATE users SET balance=balance-? WHERE id=?', row.amount, user.id);
+      run(db, "UPDATE ledger_real SET status='completed' WHERE id=?", row.id);
+      logEvent({ type: 'held_released', userId: user.id, bankId: user.bankId, detail: `${row.id}: ${rs(row.amount)} to ${row.payeeAccount} released by staff` });
+    })();
+    res.json({ ok: true });
+  });
+  app.post('/api/admin/held/:id/reject', admin, (req, res) => {
+    const row = get(db, "SELECT * FROM ledger_real WHERE id=? AND status='held'", String(req.params.id));
+    if (!row) { res.status(404).json({ error: 'not_found', message: 'No such held payment.' }); return; }
+    run(db, "UPDATE ledger_real SET status='rejected' WHERE id=?", row.id);
+    logEvent({ type: 'held_rejected', userId: row.userId, detail: `${row.id}: ${rs(row.amount)} to ${row.payeeAccount} rejected by staff; no money moved` });
+    res.json({ ok: true });
+  });
+
+  // ---------- 3. review a diverted session (after staff confirm identity out of band) ----------
+  app.post('/api/admin/cases/:sessionId/review', admin, (req, res) => {
+    const sid = String(req.params.sessionId);
+    const sess = get(db, "SELECT * FROM sessions WHERE id=? AND class='shadow'", sid);
+    if (!sess) { res.status(404).json({ error: 'not_found', message: 'No diverted session with that id.' }); return; }
+    if (get(db, "SELECT 1 x FROM events WHERE type='case_reviewed' AND sessionId=?", sid)) { res.status(409).json({ error: 'already_reviewed', message: 'This case was already reviewed.' }); return; }
+    const decision = req.body?.decision === 'fraud' ? 'fraud' : 'legitimate';
+    const replay = decision === 'legitimate' && !!req.body?.replay;
+    const user = get(db, 'SELECT * FROM users WHERE id=?', sess.userId)!;
+    const rows = all(db, "SELECT * FROM ledger_shadow WHERE sessionId=? AND status='diverted' ORDER BY createdAt", sid);
+    const total = rows.reduce((n, r) => n + r.amount, 0);
+    if (replay && total > user.balance) { res.status(400).json({ error: 'bad_request', message: 'Insufficient funds to replay these transfers.' }); return; }
+    db.transaction(() => {
+      const accounts = new Set<string>([...rows.map((r) => r.payeeAccount), ...all(db, 'SELECT account FROM beneficiaries WHERE sessionId=?', sid).map((b) => b.account)]);
+      if (decision === 'legitimate') {
+        run(db, 'UPDATE users SET locked=0 WHERE id=?', user.id);
+        accounts.forEach((a) => clearIndicator(db, acctHmac(cfg, a)));
+        if (replay) {
+          for (const r of rows) {
+            run(db, 'UPDATE users SET balance=balance-? WHERE id=?', r.amount, user.id);
+            run(db, "INSERT INTO ledger_real VALUES (?,?,?,?,?,?, 'completed', NULL, ?)", 'TX-' + crypto.randomBytes(4).toString('hex').toUpperCase(), user.id, r.payee, r.payeeAccount, r.amount, r.reference, c.now());
+            logEvent({ type: 'replayed_transfer', userId: user.id, sessionId: sid, bankId: user.bankId, amount: -r.amount, detail: `${rs(r.amount)} to ${r.payeeAccount} replayed as a real transfer` });
+          }
+          run(db, "UPDATE ledger_shadow SET status='replayed' WHERE sessionId=? AND status='diverted'", sid);
+          run(db, 'UPDATE beneficiaries SET sessionId=NULL WHERE sessionId=?', sid); // payees added in that session become real
+        } else {
+          run(db, "UPDATE ledger_shadow SET status='dismissed' WHERE sessionId=? AND status='diverted'", sid);
+          run(db, 'DELETE FROM beneficiaries WHERE sessionId=?', sid);
+        }
+      } else {
+        run(db, "UPDATE ledger_shadow SET status='confirmed_fraud' WHERE sessionId=? AND status='diverted'", sid);
+        run(db, 'DELETE FROM beneficiaries WHERE sessionId=?', sid);
+      }
+      run(db, 'UPDATE sessions SET authed=0 WHERE id=?', sid); // end the diverted session either way
+      logEvent({ type: 'case_reviewed', userId: user.id, sessionId: sid, bankId: user.bankId,
+        detail: decision === 'fraud' ? 'confirmed fraud: indicator kept, account stays locked until staff unlock it' : `customer verified: account unlocked, indicators cleared${replay ? `, ${rs(total)} replayed as real` : ', shadow transfers dismissed'}` });
+    })();
+    res.json({ ok: true, decision, replayed: replay ? total : 0 });
+  });
+
+  // ---------- 4. "Why is my account on hold?" (customer side; says nothing about decoys or shadow sessions) ----------
+  const HOLD_REPLY = 'We have your request. A bank team member will review recent activity on your account and contact you. You do not need to do anything else.';
+  app.post('/api/hold-cases', auth, (req, res) => {
+    const { sess, user } = req as any;
+    const open = get(db, "SELECT * FROM hold_cases WHERE userId=? AND status='open'", user.id);
+    if (open) { res.json({ ok: true, caseId: open.id, status: 'open', message: HOLD_REPLY }); return; }
+    const r = run(db, "INSERT INTO hold_cases(userId,sessionId,message,status,createdAt) VALUES (?,?,?, 'open', ?)", user.id, sess.id, String(req.body?.message ?? '').slice(0, 500), c.now());
+    logEvent({ type: 'hold_request', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `customer asked why their account is on hold (request #${r.lastInsertRowid})` });
+    res.json({ ok: true, caseId: Number(r.lastInsertRowid), status: 'open', message: HOLD_REPLY });
+  });
+  app.get('/api/hold-cases/mine', auth, (req, res) => {
+    const h = get(db, 'SELECT status FROM hold_cases WHERE userId=? ORDER BY id DESC LIMIT 1', (req as any).user.id);
+    res.json({ status: h?.status ?? null });
+  });
+  app.post('/api/admin/hold-cases/:id/close', admin, (req, res) => {
+    run(db, "UPDATE hold_cases SET status='closed' WHERE id=?", Number(req.params.id));
+    logEvent({ type: 'hold_closed', detail: `hold request #${req.params.id} closed by staff` });
     res.json({ ok: true });
   });
 

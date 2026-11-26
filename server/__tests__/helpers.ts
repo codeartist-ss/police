@@ -15,7 +15,7 @@ export async function startApp(opts: { verifier?: Verifier; cooling?: number } =
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   cfg.port = (server.address() as AddressInfo).port;
   return {
-    db, cfg, base, advance: (ms: number) => { t += ms; }, close: () => server.close(),
+    db, cfg, base, now, advance: (ms: number) => { t += ms; }, close: () => server.close(),
     agent: (ip?: string) => new Agent(base, [], ip),
     events: (type: string) => all(db, 'SELECT * FROM events WHERE type=?', type).map((e) => ({ ...e, signals: JSON.parse(e.signals) })),
     user: (id: string) => get(db, 'SELECT * FROM users WHERE id=?', id)!,

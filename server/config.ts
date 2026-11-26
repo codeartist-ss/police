@@ -7,6 +7,7 @@ export interface Config {
   registrySecret: string;
   otpSecret: string;
   adminToken: string;
+  indicatorDelaySeconds: number;
   dbPath: string;
 }
 
@@ -25,6 +26,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     registrySecret: pick(env.REGISTRY_SECRET, 'demo-registry-secret', 'REGISTRY_SECRET'),
     otpSecret: pick(env.OTP_SECRET, 'demo-otp-secret', 'OTP_SECRET'),
     adminToken: pick(env.ADMIN_TOKEN, 'police-demo', 'ADMIN_TOKEN'),
+    indicatorDelaySeconds: Number(env.INDICATOR_DELAY_SECONDS ?? 60),
     dbPath: env.DB_PATH ?? ':memory:',
   };
 }
