@@ -1,7 +1,27 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { createRequire } from 'node:module';
 import { hashPassword } from './crypto';
 
 export type DB = Database.Database;
+const require = createRequire(import.meta.url);
+
+/** Minimal better-sqlite3-shaped wrapper over Node's built-in node:sqlite (Node 22.5+). Used when the native module can't be built. */
+function openNodeSqlite(path: string): DB {
+  const { DatabaseSync } = require('node:sqlite');
+  const d = new DatabaseSync(path);
+  return {
+    prepare: (sql: string) => d.prepare(sql),
+    exec: (sql: string) => d.exec(sql),
+    transaction: (fn: (...a: any[]) => any) => (...a: any[]) => {
+      d.exec('BEGIN');
+      try { const r = fn(...a); d.exec('COMMIT'); return r; } catch (e) { d.exec('ROLLBACK'); throw e; }
+    },
+  } as unknown as DB;
+}
+export function sqliteDriver(): 'better-sqlite3' | 'node:sqlite' {
+  if (process.env.POLICE_SQLITE === 'node') return 'node:sqlite';
+  try { require('better-sqlite3'); return 'better-sqlite3'; } catch { return 'node:sqlite'; }
+}
 export type Row = any;
 export const get = (db: DB, sql: string, ...p: unknown[]): Row | undefined => db.prepare(sql).get(...p) as Row | undefined;
 export const all = (db: DB, sql: string, ...p: unknown[]): Row[] => db.prepare(sql).all(...p) as Row[];
@@ -34,7 +54,7 @@ CREATE TABLE IF NOT EXISTS sms (id INTEGER PRIMARY KEY AUTOINCREMENT, userId TEX
 `;
 
 export function openDb(path = ':memory:'): DB {
-  const db = new Database(path);
+  const db: DB = sqliteDriver() === 'better-sqlite3' ? new (require('better-sqlite3'))(path) : openNodeSqlite(path);
   db.exec(SCHEMA);
   return db;
 }
