@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: police
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/config
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: DEMO_MODE
+        value: "true"
+      - key: COOLING_SECONDS
+        value: "30"
+      - key: REGISTRY_SECRET
+        generateValue: true
+      - key: OTP_SECRET
+        generateValue: true
+      - key: ADMIN_TOKEN
+        value: police-demo

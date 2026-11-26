@@ -1,0 +1,77 @@
+# Police
+
+A B2B security layer that banks embed. It stops account takeover at the moments that matter (sending money, adding a payee, raising a limit) with two lines of defence:
+
+1. **Prevent.** A context-bound OTP plus a device-signed intent at every commit point.
+2. **Detect and divert.** When a request looks hostile, the attacker is silently moved onto a shadow ledger (nothing real moves), the real account is locked, and a signed indicator goes to a shared registry so a second bank blocks the same mule account.
+
+Afterwards: a bank-run appeal screen lets a wrongly flagged payee be cleared, and the second bank allows it again immediately.
+
+The client never learns whether its session is real, limited or shadow. It only gets a token and a `viewMode` of `full` or `masked`.
+
+## Run
+
+```bash
+npm install
+cp .env.example .env            # optional; DEMO_MODE=true gives safe demo defaults
+npm run build                   # builds the React app into web/dist
+DEMO_MODE=true npm start        # http://localhost:3000
+```
+
+| URL | What |
+|---|---|
+| `/` | Customer app (mobile-style, bankA/bankB switcher, simulated SMS inbox beside it) |
+| `/console` | Police Console (admin token: `police-demo` in demo mode) |
+| `/lab` | Attacker lab, split screen (only when `DEMO_MODE=true`) |
+
+Dev with hot reload: `npm run dev:server` (port 3000) and `npm run dev:web` (port 5173, proxies `/api`).
+Tests: `npm test`. Types: `npm run typecheck`. Attack scripts from the CLI: `SIM_BASE_URL=http://localhost:3000 npm run sim -- all`.
+
+Env vars: `PORT`, `REGISTRY_SECRET`, `OTP_SECRET`, `DEMO_MODE`, `COOLING_SECONDS` (default 30), plus optional `ADMIN_TOKEN`, `DB_PATH`. Outside demo mode, unset secrets are random per boot (with a warning). The SQLite DB is in memory by default and re-seeded on every boot.
+
+Demo logins (synthetic): `sara` (bankA, Rs. 250,000) and `bilal` (bankB), password `demo1234`. The attacker's mule account is `ACC-9981-MULE`.
+
+## Demo walkthrough
+
+See `docs/DEMO.md` for the 2-minute video script and the 5-minute pitch outline. Short version:
+
+1. **Honest customer.** Open `/`, sign in as Sara (code appears in the SMS panel). Limited mode banner: balance masked, sending refused with "Verify this device to send money". Tap *Verify this device*; after the 30 s cooling period she can send. The confirmation screen shows exactly the fields her device signs; she approves, enters the OTP bound to that request, and the transfer executes.
+2. **Open `/lab`.** Run **Scenario A**: stolen password and OTP, no device key. The attacker sees success; the console shows the diversion, the locked account, the shadow ledger entry, the published indicator, and bankB blocking the mule.
+3. **Scenario B1** (payee swapped after signing): honest 403, `payload_mismatch`. **Scenario B2** (bot sends to `beneficiaries[0]`): `honey_touch`.
+4. **Appeal.** In the customer app switch to bankB, enroll Bilal's device, send to "Quick Loans Agent" (the mule): blocked with an appeal button. File the appeal, press *Clear* in the console, send again: allowed.
+5. *Reset demo data* in the lab (and *Unlock* in the console) to run it again.
+
+## How it decides
+
+Signals. Hard: `otp_context_mismatch`, `replay`, `sig_invalid`, `payload_mismatch`, `honey_touch`. Soft: `new_device`, `network_change` (simulated by an `X-Demo-IP` header), `fast_commit` (under 20 s after login).
+
+| Situation | Outcome |
+|---|---|
+| Trusted device and valid signature, no hard signal | Real execution |
+| Unproven device, no hard signal | Limited mode (masked, transfers refused) |
+| Exactly one hard signal, nothing else | Honest 403 and an alert, no diversion |
+| Hard signal plus any second signal, on an unproven session or invalid signature | Shadow diversion |
+
+If the verifier throws, Police degrades: transfers up to Rs. 5,000 are held for review (no money moves), anything larger or any other change is refused. It never fails open.
+
+## Layout
+
+`/server` API, verifier (`intent.ts`), OTP binding (`otp.ts`), router (`router.ts`), registry, shadow ledger. `/web` customer app, admin console, attacker lab. `/sim` attack scripts (also what `/lab` runs). `/docs` demo script. Tests in `server/__tests__`.
+
+## Dependencies and disclosures
+
+All application code was written for this project. External libraries:
+
+- Runtime: `express`, `better-sqlite3`, `react`, `react-dom`, `tsx` (runs TypeScript on the server).
+- Build and test: `typescript`, `vite`, `@vitejs/plugin-react`, `vitest`, and the `@types/*` packages.
+- Crypto is standard only: WebCrypto in the browser (ECDSA P-256, SHA-256), Node `crypto` on the server (signature verification with `dsaEncoding: 'ieee-p1363'`, HMAC-SHA256, scrypt, `randomInt`). No custom crypto.
+- Synthetic data only. No external API calls. The `/sim` scripts only call the base URL they are given (`SIM_BASE_URL`, default localhost), which is this app's own API. No scanning or network tooling.
+- Platform: Node 20+.
+
+## Limits (stated plainly)
+
+- Secure-hardware key storage is **simulated**. The key is a non-extractable WebCrypto key in IndexedDB, not a Secure Enclave, StrongBox or hardware token.
+- Malware that controls the signing screen can still obtain a **genuine signature** on what the user sees. Police ties the signature to the displayed fields; it cannot tell that the user was deceived about them.
+- Customers who **knowingly approve** a scam are only partly covered. Context binding and the cooling period help, but a customer who is coached into signing a real intent will pass the verifier.
+- **SMS is simulated.** The inbox endpoint (`/api/sms/:username`) exists only to make the demo visible and would not exist in production. Network-change detection is simulated with a header, and there is no login rate limiting beyond OTP attempt caps.
+- **Legal questions need counsel**: serving decoy (shadow) sessions to suspected attackers, and sharing cross-bank flags (even as HMACs), raise liability, privacy and data-protection issues that this prototype does not resolve.
