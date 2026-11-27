@@ -54,6 +54,20 @@ Signals. Hard: `otp_context_mismatch`, `replay`, `sig_invalid`, `payload_mismatc
 
 If the verifier throws, Police degrades: transfers up to Rs. 5,000 are held for review (no money moves), anything larger or any other change is refused. It never fails open.
 
+## Starry Wallet (`/wallet`)
+
+A separate mobile-style wallet app that talks to the real backend: pick an account, sign in with password + SMS code, secure the phone, send money, add recipients. Run the backend and the wallet in two terminals:
+
+```bash
+npm start              # backend on :3000 (needs DEMO_MODE=true in .env for the demo panel and skip-wait)
+npm run dev:wallet     # wallet on http://localhost:5174 (proxies /api to :3000; set WALLET_API to change)
+```
+
+- Sending requires a verified phone: tap *Verify this phone*, wait out the cooling period (or *Skip wait (demo only)*), then every payment is signed on the phone and approved with a code bound to that exact payment.
+- The SMS code appears as a phone-style notification (from the simulated inbox); *Use code* fills it in.
+- With `DEMO_MODE=true` a **Bank view** panel shows next to the phone (alerts, shadow ledger, registry). It is not part of the wallet and the wallet never shows shadow-ledger information.
+- `wallet/src/client.ts` holds every API call; `wallet/__tests__` runs that exact flow against the real server.
+
 ## When Police is wrong (recovery paths)
 
 - **Held payments.** If the verifier fails, payments up to Rs. 5,000 are held and no money moves. The console's *Held payments* card has **Release** (applies the real transfer, refused if the account is locked or the payee is flagged) and **Reject**.

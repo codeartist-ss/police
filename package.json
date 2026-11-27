@@ -14,7 +14,9 @@
     "start": "tsx server/index.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "sim": "tsx sim/run.ts"
+    "sim": "tsx sim/run.ts",
+    "dev:wallet": "vite --config wallet/vite.config.ts",
+    "build:wallet": "vite build --config wallet/vite.config.ts"
   },
   "dependencies": {
     "express": "^5.3.0",
