@@ -146,6 +146,7 @@ export default function App() {
   const [, tick] = useState(0);
   const [sink, setSink] = useState<Sink>(null);
   const [form, setForm] = useState({ payeeId: '', amount: '', reference: '', account: '', name: '', go: false });
+  const secure = typeof crypto !== 'undefined' && !!crypto.subtle; // WebCrypto only exists on HTTPS or localhost
   const acct = ACCOUNTS.find((a) => a.username === username);
   const registerSink = useCallback((s: Sink) => setSink(() => s), []);
 
@@ -190,7 +191,7 @@ export default function App() {
   useEffect(() => { if (screen === 'otp') { registerSink((c) => setCode(c)); return () => registerSink(null); } }, [screen, registerSink]);
 
   async function signOut() { await client.logout(); sessionStorage.removeItem('starry.token'); setMe(null); setScreen('welcome'); }
-  async function secureDevice() { const s = await createSigner(username); const r = await client.registerDevice(s); if (!r.ok) setMsg(r.json.message); load(); }
+  async function secureDevice() { if (!secure) { setMsg('Open this wallet over HTTPS to verify your phone.'); return; } const s = await createSigner(username); const r = await client.registerDevice(s); if (!r.ok) setMsg(r.json.message); load(); }
   async function skipWait() { if (me?.device) { await client.trustDeviceDemo(me.device.id); load(); } }
   const back = () => { setScreen('main'); setForm({ payeeId: '', amount: '', reference: '', account: '', name: '', go: false }); };
   const done = () => { back(); load(); };
@@ -209,6 +210,7 @@ export default function App() {
       <div className="pad">
         <h3>Choose your account</h3>
         {ACCOUNTS.map((a) => <button key={a.username} className={'acct' + (a.username === username ? ' on' : '')} onClick={() => setUsername(a.username)}><span className="avatar">{a.name[0]}</span><span><b>{a.name}</b><small>{a.bank} · Everyday account</small></span></button>)}
+        {!secure && <div className="notice"><b>This page isn’t secure (HTTP).</b><p>Browsers block device keys here, so you can sign in but not verify this phone. Open the HTTPS link instead.</p></div>}
         <label className="field">Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && username && signIn()} /></label>
         {msg && <div className="error">{msg}</div>}
         <button className="cta" disabled={!username || !password || busy} onClick={signIn}>Continue</button>

@@ -542,6 +542,8 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
   });
 
   // ---------- static frontend ----------
+  const walletDist = fileURLToPath(new URL('../wallet/dist', import.meta.url));
+  if (fs.existsSync(walletDist)) app.use('/wallet', express.static(walletDist));
   const dist = fileURLToPath(new URL('../web/dist', import.meta.url));
   if (fs.existsSync(dist)) app.use(express.static(dist));
   app.use((req, res, next) => {

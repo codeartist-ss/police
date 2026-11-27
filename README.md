@@ -68,6 +68,14 @@ npm run dev:wallet     # wallet on http://localhost:5174 (proxies /api to :3000;
 - With `DEMO_MODE=true` a **Bank view** panel shows next to the phone (alerts, shadow ledger, registry). It is not part of the wallet and the wallet never shows shadow-ledger information.
 - `wallet/src/client.ts` holds every API call; `wallet/__tests__` runs that exact flow against the real server.
 
+### Install the wallet on a phone (PWA)
+
+`npm run build` builds both apps, and the backend serves the wallet at **`/wallet/`**. After deploying (HTTPS is required), open `https://YOUR-APP.onrender.com/wallet/` on a phone and choose **Add to Home Screen** (Chrome: menu → *Install app*; Safari: Share → *Add to Home Screen*). It opens full screen with the Starry icon.
+
+- HTTPS is mandatory: browsers disable WebCrypto (the device key) on plain `http://` pages except `localhost`. The wallet shows a warning if it is opened insecurely.
+- The service worker only caches the app shell. It never caches `/api`, so codes, balances and tokens always come from the server.
+- The device key lives in the browser's storage on that phone. Clearing site data removes it, and the phone has to be verified again.
+
 ## When Police is wrong (recovery paths)
 
 - **Held payments.** If the verifier fails, payments up to Rs. 5,000 are held and no money moves. The console's *Held payments* card has **Release** (applies the real transfer, refused if the account is locked or the payee is flagged) and **Reject**.
