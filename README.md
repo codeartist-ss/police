@@ -20,7 +20,7 @@ DEMO_MODE=true npm start        # http://localhost:3000
 
 | URL | What |
 |---|---|
-| `/` | Customer app (mobile-style, bankA/bankB switcher, simulated SMS inbox beside it) |
+| `/wallet/` | Starry Wallet (the customer app; `/` redirects here) |
 | `/console` | Police Console (admin token: `police-demo` in demo mode) |
 | `/lab` | Attacker lab, split screen (only when `DEMO_MODE=true`) |
 
@@ -56,7 +56,7 @@ If the verifier throws, Police degrades: transfers up to Rs. 5,000 are held for 
 
 ## Starry Wallet (`/wallet`)
 
-A separate mobile-style wallet app that talks to the real backend: pick an account, sign in with password + SMS code, secure the phone, send money, add recipients. Run the backend and the wallet in two terminals:
+A mobile wallet that talks to the real backend, with three states: sign in (password, then the code, in one card), home (balance, payees, recent activity) and a two-step send sheet. Limited mode, success and errors are inline. Run the backend and the wallet in two terminals:
 
 ```bash
 npm start              # backend on :3000 (needs DEMO_MODE=true in .env for the demo panel and skip-wait)
@@ -65,7 +65,7 @@ npm run dev:wallet     # wallet on http://localhost:5174 (proxies /api to :3000;
 
 - Sending requires a verified phone: tap *Verify this phone*, wait out the cooling period (or *Skip wait (demo only)*), then every payment is signed on the phone and approved with a code bound to that exact payment.
 - The SMS code appears as a phone-style notification (from the simulated inbox); *Use code* fills it in.
-- With `DEMO_MODE=true` a **Bank view** panel shows next to the phone (alerts, shadow ledger, registry). It is not part of the wallet and the wallet never shows shadow-ledger information.
+- The wallet never shows shadow-ledger or session-class information. The bank's side of the story is on `/lab` (bank panel) and `/console`.
 - `wallet/src/client.ts` holds every API call; `wallet/__tests__` runs that exact flow against the real server.
 
 ### Install the wallet on a phone (PWA)
@@ -78,7 +78,9 @@ npm run dev:wallet     # wallet on http://localhost:5174 (proxies /api to :3000;
 
 ## When Police is wrong (recovery paths)
 
-- **Held payments.** If the verifier fails, payments up to Rs. 5,000 are held and no money moves. The console's *Held payments* card has **Release** (applies the real transfer, refused if the account is locked or the payee is flagged) and **Reject**.
+The recovery paths below are implemented and tested in the API. The redesigned Console shows only **Unlock** and appeal **Clear**; the rest are API-only (`/api/admin/...`) until their UI is restored (see the `ui-polish` branch for the earlier panels).
+
+- **Held payments.** If the verifier fails, payments up to Rs. 5,000 are held and no money moves. `POST /api/admin/held/:id/release` applies the real transfer (refused if the account is locked or the payee is flagged); `.../reject` does not move money.
 - **Review a diverted session.** In *Cases*, after staff confirm the customer's identity out of band: **Customer verified** unlocks the account and clears the indicators; **…and replay transfers** also sends the shadow transfers for real and keeps payees added in that session; **Confirm fraud** keeps the indicator and the lock. Either way the diverted session ends, and a case can only be reviewed once.
 - **"Why is my account on hold?"** A customer who hits the hold message can open this screen and send a request to staff (*Customer hold requests* in the console). The wording never mentions decoys or shadow sessions.
 - **Delayed indicators.** If the payee in a diverted request was already saved by the customer, the indicator is held back for `INDICATOR_DELAY_SECONDS` before other banks see it, so one odd session cannot instantly blacklist a real contact. New payees are flagged immediately.
@@ -92,7 +94,8 @@ npm run dev:wallet     # wallet on http://localhost:5174 (proxies /api to :3000;
 
 All application code was written for this project. External libraries:
 
-- Runtime: `express`, `better-sqlite3`, `react`, `react-dom`, `tsx` (runs TypeScript on the server).
+- Runtime: `express`, `better-sqlite3` (optional; falls back to Node's built-in `node:sqlite`), `react`, `react-dom`, `tsx` (runs TypeScript on the server).
+- Font: `@fontsource-variable/inter` (Inter Variable, SIL Open Font License 1.1). Only the Latin file is used. `npm run build` copies it to `public/fonts/` so it is self-hosted, preloaded and precached; no font CDN is contacted. On Apple devices the system font (San Francisco) is used and nothing is bundled for it.
 - Build and test: `typescript`, `vite`, `@vitejs/plugin-react`, `vitest`, and the `@types/*` packages.
 - Crypto is standard only: WebCrypto in the browser (ECDSA P-256, SHA-256), Node `crypto` on the server (signature verification with `dsaEncoding: 'ieee-p1363'`, HMAC-SHA256, scrypt, `randomInt`). No custom crypto.
 - Synthetic data only. No external API calls. The `/sim` scripts only call the base URL they are given (`SIM_BASE_URL`, default localhost), which is this app's own API. No scanning or network tooling.
