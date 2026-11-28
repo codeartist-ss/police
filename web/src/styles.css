@@ -18,7 +18,7 @@
 :focus-visible { outline: 3px solid var(--navy-soft); outline-offset: 2px; border-radius: 8px; }
 .lab-page :focus-visible { outline-color: var(--gold); }
 .muted { color: var(--text-2); font-size: 15px; } .small { font-size: 13px; }
-.pill { border: 0; border-radius: var(--r-pill); min-height: 48px; padding: 0 28px; font-size: 16px; font-weight: 700; transition: background .15s var(--ease-small), transform .15s var(--ease-small); }
+.pill { border: 0; border-radius: var(--r-pill); min-height: 48px; padding: 0 28px; font-size: 16px; font-weight: 700; transition: transform .15s var(--ease-small); }
 .pill.gold { background: var(--gold); color: var(--navy-deep); } .pill.gold:hover { background: var(--gold-press); } .pill:active { transform: scale(.98); } .pill:disabled { opacity: .5; cursor: default; }
 .textbtn { background: none; border: 0; color: var(--on-navy-2); font-size: 15px; font-weight: 500; min-height: 44px; padding: 0 8px; } .textbtn:hover { color: #fff; } .textbtn:disabled { opacity: .5; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; } .chip { font-size: 12px; font-weight: 500; padding: 3px 10px; border-radius: var(--r-pill); }
@@ -53,7 +53,7 @@
 .caption { max-width: 1120px; margin: 32px auto 20px; display: flex; align-items: center; gap: 20px; flex-wrap: wrap; min-height: 44px; }
 .caption p { font-size: 17px; font-weight: 500; animation: rise .35s var(--ease-small) both; }
 .stepper { list-style: none; display: flex; gap: 8px; margin: 0; padding: 0; }
-.stepper li { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: var(--on-navy-2); border: 1px solid var(--hairline-dark); transition: background .25s var(--ease-small), color .25s var(--ease-small), border-color .25s var(--ease-small); }
+.stepper li { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; color: var(--on-navy-2); border: 1px solid var(--hairline-dark); }
 .stepper li.cur { border-color: var(--gold); color: var(--gold); } .stepper li.ok { background: var(--gold); border-color: var(--gold); color: var(--navy-deep); }
 .panels { max-width: 1120px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .panel { background: var(--surface); color: var(--text); border-radius: var(--r-card); padding: 28px; min-height: 420px; }
