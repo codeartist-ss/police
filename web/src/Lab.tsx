@@ -1,126 +1,176 @@
-import { useEffect, useState } from 'react';
-import Console from './Console';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { DrawCheck, Icon, P, Segmented, reducedMotion, rs, useCountUp } from './ui';
 
 interface Step { label: string; note: string; method: string; path: string; status: number; ok: boolean }
-interface Cap { who: 'attacker' | 'bank'; text: string; done: (s: Step[]) => boolean }
+interface Cap { text: string; done: (s: Step[]) => boolean }
 const isBankB = (s: Step) => s.label.startsWith('bankB');
 const has = (path: string, method?: string) => (s: Step[]) => s.some((x) => !isBankB(x) && x.path === path && (!method || x.method === method));
+const HARD = ['otp_context_mismatch', 'replay', 'sig_invalid', 'payload_mismatch', 'honey_touch'];
 
-// Static captions. A caption is marked done only when a step it maps to has actually come back from the run.
-const SCENARIOS: Record<string, { pick: string; title: string; caps: Cap[] }> = {
-  A: { pick: 'A · Stolen password and code', title: 'Scenario A: the attacker has the password and the SMS code, but not the phone',
+// Static captions. A caption is checked off only when the step it maps to has come back from the run.
+const SCENARIOS: Record<string, { label: string; title: string; final: string; amount: number; to: string; caps: Cap[] }> = {
+  A: { label: 'Scenario A', title: 'Stolen password and SMS code, no device key', amount: 90000, to: 'Rent Deposit',
+    final: 'The attacker saw success. The bank diverted the money, locked the account and warned Bank B.',
     caps: [
-      { who: 'attacker', text: 'Logs in with the stolen password and the phished SMS code', done: has('/api/login/verify') },
-      { who: 'attacker', text: 'Adds the mule account as a payee', done: has('/api/payees') },
-      { who: 'attacker', text: 'Sends Rs. 90,000 to the mule account', done: has('/api/transfer') },
-      { who: 'bank', text: 'Police diverts it: shadow ledger entry, real account locked, no real money moves', done: has('/api/transfer') },
-      { who: 'bank', text: 'Bank B blocks the same mule account using the shared registry', done: (s) => s.some(isBankB) },
+      { text: 'The attacker logs in with the stolen password and the phished code.', done: has('/api/login/verify') },
+      { text: 'The attacker adds the mule account as a payee.', done: has('/api/payees') },
+      { text: 'The attacker sends Rs. 90,000 to the mule account.', done: has('/api/transfer') },
+      { text: 'Police diverts the transfer and locks the real account.', done: has('/api/transfer') },
+      { text: 'Bank B blocks the same mule account.', done: (s) => s.some(isBankB) },
     ] },
-  B1: { pick: 'B1 · Payee swapped', title: 'Scenario B1: a genuine signed payment, with the payee swapped afterwards',
+  B1: { label: 'Scenario B1', title: 'A genuine signed payment, payee swapped afterwards', amount: 5000, to: 'Ali',
+    final: 'Refused. The payment no longer matched what the phone signed.',
     caps: [
-      { who: 'attacker', text: 'A legitimate payment to Ali is prepared and signed', done: has('/api/intent/prepare') },
-      { who: 'attacker', text: 'The attacker swaps the payee in the transfer request', done: has('/api/transfer') },
-      { who: 'bank', text: 'Police sees the request no longer matches what was signed and refuses it', done: has('/api/transfer') },
+      { text: 'A genuine payment to Ali is prepared and signed.', done: has('/api/intent/prepare') },
+      { text: 'The attacker swaps the payee in the transfer request.', done: has('/api/transfer') },
+      { text: 'Police sees the mismatch and refuses it.', done: has('/api/transfer') },
     ] },
-  B2: { pick: 'B2 · Bot hits the honey payee', title: 'Scenario B2: a bot sends to the first payee in the API response',
+  B2: { label: 'Scenario B2', title: 'A bot sends to the first payee it finds', amount: 25000, to: 'Priority Savings',
+    final: 'The bot saw success. The first payee was a decoy, and it gave the bot away.',
     caps: [
-      { who: 'attacker', text: 'A bot logs in with the stolen password and code', done: has('/api/login/verify') },
-      { who: 'attacker', text: 'It loads the payee list and picks the first entry', done: has('/api/beneficiaries', 'GET') },
-      { who: 'attacker', text: 'It sends Rs. 25,000 to that entry', done: has('/api/transfer') },
-      { who: 'bank', text: 'The first entry was a hidden decoy: the bot is diverted and a honey alert is raised', done: has('/api/transfer') },
+      { text: 'The bot logs in with the stolen password and code.', done: has('/api/login/verify') },
+      { text: 'The bot loads the payee list and takes the first entry.', done: has('/api/beneficiaries', 'GET') },
+      { text: 'The bot sends Rs. 25,000 to that entry.', done: has('/api/transfer') },
+      { text: 'Police sees the decoy touched and diverts the transfer.', done: has('/api/transfer') },
     ] },
 };
+const OPTIONS = Object.entries(SCENARIOS).map(([id, s]) => ({ id, label: s.label }));
 
-// What the attacker's screen would show for a response. Success-shaped answers look like ordinary success.
-function attackerView(s: Step): { text: string; refused: boolean } {
-  if (s.status >= 400) return { text: `Request refused (HTTP ${s.status})`, refused: true };
-  if (s.path === '/api/login') return { text: 'Password accepted', refused: false };
-  if (s.path === '/api/login/verify') return { text: 'Signed in', refused: false };
-  if (s.path === '/api/beneficiaries') return { text: 'Payee list loaded', refused: false };
-  if (s.path === '/api/payees') return { text: 'Payee added ✓', refused: false };
-  if (s.path === '/api/transfer') return { text: 'Payment sent ✓', refused: false };
-  if (s.path === '/api/intent/prepare') return { text: 'Payment prepared and signed', refused: false };
-  return { text: 'OK', refused: false };
+// What the attacker's screen shows. Only the response status and static copy: it must read as an ordinary success.
+function attackerRow(s: Step): string {
+  if (s.path === '/api/login') return 'Password accepted';
+  if (s.path === '/api/login/verify') return 'Signed in';
+  if (s.path === '/api/beneficiaries') return 'Payees loaded';
+  if (s.path === '/api/payees') return 'Payee added';
+  if (s.path === '/api/intent/prepare') return 'Payment prepared and signed';
+  return 'Done';
 }
+
+const token = () => localStorage.getItem('police.admin') || 'police-demo';
+const getFeed = async () => { const r = await fetch('/api/admin/feed', { headers: { 'X-Admin-Token': token() } }); return r.ok ? r.json() : null; };
+const sum = (xs: any[]) => xs.reduce((n, e) => n + (e.amount ?? 0), 0);
+
+/** What the bank actually saw during this run: the existing admin feed, minus everything from before the run. */
+export function derive(before: any, after: any) {
+  if (!after) return null;
+  const base = before ? Math.max(0, ...before.alerts.map((a: any) => a.id)) : 0;
+  const ev = after.alerts.filter((a: any) => a.id > base).reverse();
+  const of = (t: string) => ev.filter((e: any) => e.type === t);
+  const sigs: string[] = [...new Set<string>(ev.flatMap((e: any) => e.signals))].sort((a, b) => Number(HARD.includes(b)) - Number(HARD.includes(a)));
+  const diversion = of('diversion')[0];
+  return {
+    sigs, diversion, rejected: of('request_rejected')[0], honey: of('honey_touch').length > 0, blocked: of('blocked_transfer')[0],
+    user: diversion ? after.users.find((u: any) => u.id === diversion.userId)?.name : undefined,
+    diverted: sum(of('diverted_transfer')), rejectedAmt: sum(of('request_rejected')), blockedAmt: sum(of('blocked_transfer')),
+    mule: after.shadow[0]?.payeeAccount as string | undefined,
+  };
+}
+
+const Row = ({ title, sub, tag, children }: { title: string; sub?: ReactNode; tag?: ReactNode; children?: ReactNode }) => (
+  <div className="lrow rise"><span className="dot ok" aria-hidden="true" /><div className="lrow-m"><b>{title}</b>{sub && <span>{sub}</span>}{children}</div>{tag}</div>
+);
 
 export default function Lab() {
   const [cfg, setCfg] = useState<any>(null);
   const [sel, setSel] = useState('A');
   const [shown, setShown] = useState<Step[]>([]);
-  const [checks, setChecks] = useState<any[]>([]);
-  const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
   const [ran, setRan] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [before, setBefore] = useState<any>(null);
+  const [after, setAfter] = useState<any>(null);
+  const [passed, setPassed] = useState<boolean | null>(null);
+  const [status, setStatus] = useState('');
+  const [bankA, setBankA] = useState(false);
+  const [bankB, setBankB] = useState(false);
   useEffect(() => { fetch('/api/config').then((r) => r.json()).then(setCfg); }, []);
-  if (!cfg) return null;
-  if (!cfg.demoMode) return <div style={{ padding: 24 }}>The attacker lab is only available when DEMO_MODE=true.</div>;
 
+  const sc = SCENARIOS[sel];
+  const att = shown.filter((s) => !isBankB(s));
+  const sawTransfer = att.some((s) => s.path === '/api/transfer');
+  const sawBankB = shown.some(isBankB);
+  const d = useMemo(() => derive(before, after), [before, after]);
+
+  // Bank rows settle in a beat after the attacker step that triggers them.
+  useEffect(() => { if (ran && sawTransfer && !bankA) { const t = setTimeout(() => setBankA(true), reducedMotion() ? 0 : 450); return () => clearTimeout(t); } }, [ran, sawTransfer, bankA]);
+  useEffect(() => { if (ran && sawBankB && !bankB) { const t = setTimeout(() => setBankB(true), reducedMotion() ? 0 : 450); return () => clearTimeout(t); } }, [ran, sawBankB, bankB]);
+  const saved = useCountUp((bankA && d ? d.diverted + d.rejectedAmt : 0) + (bankB && d ? d.blockedAmt : 0));
+
+  if (!cfg) return null;
+  if (!cfg.demoMode) return <div className="lab-off">The attacker lab is only available when DEMO_MODE=true.</div>;
+
+  const firstPending = sc.caps.findIndex((c) => !c.done(shown));
+  const caption = !ran ? 'Choose a scenario, then run the attack.' : done ? sc.final : `${Math.max(1, firstPending + 1)} of ${sc.caps.length}  ·  ${sc.caps[Math.max(0, firstPending)].text}`;
+
+  function choose(id: string) { if (busy) return; setSel(id); clear(); }
+  function clear() { setShown([]); setRan(false); setDone(false); setBefore(null); setAfter(null); setPassed(null); setBankA(false); setBankB(false); setStatus(''); }
+  async function reset() { await fetch('/api/demo/reset', { method: 'POST' }); clear(); setStatus('Demo data reset.'); }
   async function run() {
-    setBusy(true); setShown([]); setChecks([]); setRan(true); setStatus('Running the attack…');
+    clear(); setBusy(true); setRan(true);
     try {
+      const b = await getFeed(); setBefore(b);
       const r = await fetch(`/api/lab/run/${sel}`, { method: 'POST' });
       const j = await r.json();
       if (!r.ok) { setStatus(j.message ?? 'The run failed.'); setRan(false); return; }
-      for (const s of j.steps) { setShown((x) => [...x, s]); await new Promise((res) => setTimeout(res, 650)); }
-      setChecks(j.checks); setStatus('Run complete.');
+      setAfter(await getFeed()); setPassed(j.passed);
+      for (const s of j.steps) { setShown((x) => [...x, s]); await new Promise((res) => setTimeout(res, reducedMotion() ? 0 : 700)); }
+      setDone(true);
     } catch { setStatus('Cannot reach the server.'); setRan(false); } finally { setBusy(false); }
   }
-  async function reset() { await fetch('/api/demo/reset', { method: 'POST' }); setShown([]); setChecks([]); setRan(false); setStatus('Demo data reset.'); }
-  const choose = (id: string) => { if (!busy) { setSel(id); setShown([]); setChecks([]); setRan(false); setStatus(''); } };
 
-  const sc = SCENARIOS[sel];
-  const firstPending = sc.caps.findIndex((c) => !c.done(shown));
-  const attackerSteps = shown.filter((s) => !isBankB(s));
-  const bankSteps = shown.filter(isBankB);
-
-  const outcome = (checks.length > 0 || bankSteps.length > 0) && (
-    <div className="outcome" aria-live="polite">
-      <h3>Protected outcome</h3>
-      {checks.map((c, i) => <div key={i} className={'check' + (c.ok ? '' : ' fail')}><span className="i">{c.ok ? '✓' : '✗'}</span>{c.label}</div>)}
-      {bankSteps.map((s, i) => <div className="bstep" key={i}><b>{s.label}</b> → HTTP {s.status}{s.status === 409 ? ': blocked by the shared registry' : ''}<div><small>{s.note}</small></div></div>)}
-    </div>
-  );
+  const transfer = att.find((s) => s.path === '/api/transfer');
+  const earlier = att.filter((s) => s.path !== '/api/transfer');
 
   return (
-    <div className="lab-wrap">
-      <div className="lab-top">
-        <h1><svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2d2f7a" /><path d="M16 5l3.2 7.3 7.9.7-6 5.3 1.8 7.8L16 21.6l-6.9 4.1 1.8-7.8-6-5.3 7.9-.7z" fill="#f5b942" /></svg>Police Lab</h1>
-        <span className="sandbox">Sandbox: simulated attacks against this app only</span>
-      </div>
-      <section className="story" aria-label="Scenario">
-        <div className="picker">
-          {Object.entries(SCENARIOS).map(([id, s]) => <button key={id} className={'pick' + (id === sel ? ' on' : '')} aria-pressed={id === sel} disabled={busy} onClick={() => choose(id)}>{s.pick}</button>)}
-          <button className="runbtn" disabled={busy} onClick={run}>{busy ? 'Running…' : ran ? 'Run again' : 'Run attack'}</button>
-          <button className="ghostbtn" disabled={busy} onClick={reset}>Reset demo data</button>
-          <span role="status" style={{ fontSize: 13, color: 'var(--gray-600)' }}>{status}</span>
+    <div className="lab-page">
+      <div className="lab-bar"><span className="sandbox">Sandbox: simulated attacks against this app only.</span></div>
+      <header className="lab-hero fade-up">
+        <h1>What the attacker sees.<br />What the bank knows.</h1>
+        <div className="lab-controls">
+          <Segmented dark label="Scenario" options={OPTIONS} value={sel} onChange={choose} disabled={busy} />
+          <button className="pill gold" disabled={busy} onClick={run}>{busy ? 'Running' : ran ? 'Run again' : 'Run attack'}</button>
+          <button className="textbtn" disabled={busy} onClick={reset}>Reset demo data</button>
         </div>
-        <h2 style={{ fontSize: 15, margin: '0 0 10px' }}>{sc.title}</h2>
-        <ol className="caps">
-          {sc.caps.map((c, i) => {
-            const done = ran && c.done(shown);
-            const current = busy && i === firstPending;
-            return <li key={i} className={'cap' + (done ? ' done' : '') + (current ? ' current' : '') + (c.who === 'attacker' ? ' attacker-step' : '')} aria-current={current ? 'step' : undefined}>
-              <span className="n">{done ? '✓' : i + 1}</span><span className={'who ' + c.who}>{c.who === 'attacker' ? 'Attacker' : 'Bank'}</span><span>{c.text}</span></li>;
-          })}
+        <p className="lab-title">{sc.title}</p>
+      </header>
+
+      <div className="caption" aria-live="polite">
+        <ol className="stepper" aria-label="Progress">
+          {sc.caps.map((c, i) => { const ok = ran && c.done(shown); const cur = busy && i === firstPending; return <li key={i} className={(ok ? 'ok ' : '') + (cur ? 'cur' : '')} aria-current={cur ? 'step' : undefined}>{ok ? <Icon d={P.check} size={14} /> : i + 1}</li>; })}
         </ol>
-      </section>
-      <div className="lab">
-        <section className="atk" aria-label="Attacker view">
-          <h2>⚠ Attacker view</h2>
-          <p className="sub">Exactly what the attacker’s screen shows.</p>
-          <div className="aview">
-            {attackerSteps.length === 0 && <div className="a-empty">{busy ? 'Starting…' : 'Pick a scenario and press “Run attack”.'}</div>}
-            {attackerSteps.map((s, i) => { const v = attackerView(s); return (
-              <div key={i} className={'astep' + (v.refused ? ' refused' : '')}>
-                <div className="a-h">{s.label}</div>
-                <div className={'a-t' + (v.refused ? '' : ' ok')}>{v.text}</div>
-                <code>{s.method} {s.path} → {s.status}</code>
-              </div>); })}
+        <p key={caption}>{caption}{status && !ran ? `  ·  ${status}` : ''}</p>
+      </div>
+
+      <div className="panels">
+        <section className="panel" aria-label="Attacker">
+          <p className="eyebrow">Attacker</p>
+          <h2>The attacker sees</h2>
+          <div className="screen">
+            {att.length === 0 && <p className="muted">{busy ? 'Starting…' : 'Nothing yet.'}</p>}
+            {earlier.length > 0 && <div className="group">{earlier.map((s, i) => <div className="grow rise" key={i}><span>{attackerRow(s)}</span><span className="okmark"><Icon d={P.check} size={18} /></span></div>)}</div>}
+            {transfer && (transfer.status < 400
+              ? <div className="result rise"><span className="seal ok"><DrawCheck /></span><b>Payment sent</b><span className="amt">{rs(sc.amount)}</span><span className="muted">To {sc.to}</span></div>
+              : <div className="result rise"><span className="seal no"><Icon d={P.x} size={34} /></span><b>Request refused</b><span className="muted">HTTP {transfer.status}</span></div>)}
           </div>
         </section>
-        <section className="right bankside" aria-label="Bank view">
-          <div className="bank-h"><h2>Bank view · Police Console</h2><small>What the bank sees, live</small></div>
-          <Console embedded defaultToken="police-demo" top={outcome || undefined} />
+
+        <section className="panel" aria-label="Bank">
+          <p className="eyebrow">Bank</p>
+          <div className="panel-head"><h2>The bank knows</h2>
+            <div className="stat"><small>Rs. saved</small><b>{rs(saved)}</b></div></div>
+          <div className="screen">
+            {!bankA && !bankB && <p className="muted">{ran ? 'Watching…' : 'Nothing yet.'}</p>}
+            {bankA && d && <div className="group">
+              {d.honey && <Row title="Decoy payee touched" sub="A hidden entry that no real customer can see." />}
+              {d.sigs.length > 0 && <Row title="Signals fired"><span className="chips">{d.sigs.map((s) => <span key={s} className={'chip ' + (HARD.includes(s) ? 'hard' : 'soft')}>{s}</span>)}</span></Row>}
+              {d.diverted > 0 && <Row title="Transfer diverted" sub={`${rs(d.diverted)} went to a shadow ledger, not to the recipient.`} />}
+              {d.diversion && <Row title="Real account locked" sub={`${d.user ?? 'The'} account is frozen.`} />}
+              {d.rejected && <Row title="Request refused" sub="Nothing was sent, and the account stays open." />}
+              {(d.diverted > 0 || d.rejected) && <Row title="No real money moved" sub="The real ledger is untouched." />}
+            </div>}
+            {bankB && d?.blocked && <div className="group"><Row title="Bank B" sub={<>Payment of {rs(d.blocked.amount)} to <code className="acct">{d.mule ?? 'the flagged account'}</code> stopped by the shared registry.</>} tag={<span className="tag blocked slide">Blocked</span>} /></div>}
+            {done && passed !== null && <p className="muted small">{passed ? 'All expected outcomes confirmed.' : 'Some expected outcomes did not occur.'}</p>}
+          </div>
         </section>
       </div>
     </div>

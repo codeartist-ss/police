@@ -3,3 +3,5 @@ web/dist
 *.db
 .env
 wallet/dist
+wallet/public/fonts
+web/public/fonts
