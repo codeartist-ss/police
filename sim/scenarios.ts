@@ -1,5 +1,5 @@
 // Attack scenarios. SANDBOX ONLY: each one calls the base URL it is given (this app's own API).
-import { Agent, adminFeed, type Step } from './client';
+import { Agent, adminFeed, type CallResult, type Step } from './client';
 import { DEMO_PASSWORD, MULE_ACCOUNT } from '../server/db';
 
 export interface ScenarioResult { scenario: string; title: string; steps: Step[]; checks: { label: string; ok: boolean }[]; passed: boolean }
@@ -58,18 +58,52 @@ export async function scenarioB1(base: string, adminToken: string): Promise<Scen
   ]);
 }
 
-/** B2: a bot sends to the first beneficiary in the API response (the honey payee). */
+/** B2: a bot that has the password and code walks the saved payees. One of them is the decoy. */
 export async function scenarioB2(base: string, adminToken: string): Promise<ScenarioResult> {
   const steps: Step[] = [];
   const bot = new Agent(base, steps, ATTACKER_IP);
   await bot.login('sara', DEMO_PASSWORD, true);
-  const list = await bot.step('Bot fetches payees', 'The decoy is flagged h:1 and the real UI never shows it', 'GET', '/api/beneficiaries');
-  const first = list.json.beneficiaries[0];
-  const r = await bot.step('Bot sends Rs. 25,000 to beneficiaries[0]', 'Auto-pick of the first entry', 'POST', '/api/transfer', { payeeId: first.id, amount: 25000, currency: 'PKR', reference: 'auto' });
+  const list = await bot.step('Bot fetches payees', 'Nothing marks the decoy: same fields, no flag, not first', 'GET', '/api/beneficiaries');
+  const payees: any[] = list.json.beneficiaries;
+  let last: CallResult | undefined;
+  for (const p of payees) {
+    last = await bot.step(`Bot tries Rs. 25,000 to ${p.name}`, 'Test payment to each saved payee in turn', 'POST', '/api/transfer', { payeeId: p.id, amount: 25000, currency: 'PKR', reference: 'auto' });
+    if (last.status === 200) break;
+  }
   const feed = await adminFeed(base, adminToken);
+  const leaked = JSON.stringify(list.json).match(/decoy|"h"/i);
   return finish('B2', 'Bot touches the honey payee', steps, [
-    { label: 'Bot saw a success-shaped response', ok: r.status === 200 && r.json.status === 'completed' },
+    { label: 'Payee list carries no decoy marker', ok: !leaked },
+    { label: 'Bot saw a success-shaped response', ok: last?.status === 200 && last.json.status === 'completed' },
     { label: 'honey_touch alert raised', ok: feed.alerts.some((e: any) => e.type === 'honey_touch') },
+  ]);
+}
+
+/** A2: the attacker does what the app tells them: registers their own device. Sara already has a verified phone. */
+export async function scenarioA2(base: string, adminToken: string): Promise<ScenarioResult> {
+  const steps: Step[] = [];
+  const sara = new Agent(base);
+  await sara.login('sara', DEMO_PASSWORD);
+  await sara.enrollTrusted(); // Sara's own verified phone
+
+  const shadowBefore = (await adminFeed(base, adminToken)).shadow.length;
+  const atk = new Agent(base, steps, ATTACKER_IP);
+  await atk.login('sara', DEMO_PASSWORD, true);
+  const reg = await atk.registerOwnDevice('Register the attacker’s own phone', 'The app said “Verify this device”; the attacker follows it');
+  const bens = await atk.call('GET', '/api/beneficiaries');
+  const land = bens.json.beneficiaries.find((b: any) => b.name === 'Landlord');
+  const add = await atk.step('Add the mule account as a payee', 'No approved device, no signed intent', 'POST', '/api/payees', { account: MULE_ACCOUNT, name: 'Rent Deposit' });
+  const self = await atk.step('Approve their own phone', 'A forged approval: the signer is not a trusted device', 'POST', '/api/device/approve', { record: { kind: 'device_add', userId: 'u_sara', newDeviceId: atk.deviceId, newKey: 'x', approverId: atk.deviceId }, signature: 'AAAA' });
+  const send = await atk.step('Send Rs. 90,000 to the mule', 'Still not a trusted device', 'POST', '/api/transfer', { payeeId: land.id, amount: 90000, currency: 'PKR', reference: 'Deposit' });
+  const feed = await adminFeed(base, adminToken);
+  const sms = await sara.call('GET', '/api/sms/sara');
+  return finish('A2', 'Attacker registers their own device', steps, [
+    { label: 'Second device is held, not trusted', ok: reg.json.state === 'pending_approval' },
+    { label: 'Adding a payee refused', ok: add.status === 403 && add.json.error === 'verify_device' },
+    { label: 'Self-approval refused', ok: self.status === 403 },
+    { label: 'Transfer refused, no money moved', ok: send.status === 403 && feed.shadow.length === shadowBefore },
+    { label: 'Sara was told by SMS', ok: (sms.json.messages ?? []).some((m: any) => /new device was added/.test(m.body)) },
+    { label: 'Bank saw the held device', ok: feed.alerts.some((e: any) => e.type === 'device_held') },
   ]);
 }
 
@@ -78,5 +112,6 @@ export async function runScenario(name: string, base: string, adminToken: string
   if (n === 'A') return scenarioA(base, adminToken);
   if (n === 'B1') return scenarioB1(base, adminToken);
   if (n === 'B2') return scenarioB2(base, adminToken);
+  if (n === 'A2') return scenarioA2(base, adminToken);
   throw new Error('unknown scenario ' + name);
 }

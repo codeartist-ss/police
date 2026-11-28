@@ -5,8 +5,8 @@ import { createApp } from '../app';
 import type { Verifier } from '../intent';
 import { Agent } from '../../sim/client';
 
-export async function startApp(opts: { verifier?: Verifier; cooling?: number } = {}) {
-  const cfg = { ...loadConfig({ DEMO_MODE: 'true', COOLING_SECONDS: String(opts.cooling ?? 30) } as any) };
+export async function startApp(opts: { verifier?: Verifier; cooling?: number; demo?: boolean } = {}) {
+  const cfg = { ...loadConfig({ DEMO_MODE: String(opts.demo ?? true), COOLING_SECONDS: String(opts.cooling ?? 30) } as any) };
   const db = openDb(':memory:');
   let t = 1_800_000_000_000;
   const now = () => t;

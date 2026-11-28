@@ -14,7 +14,7 @@ Setup: `DEMO_MODE=true npm start`. Open `/` in a narrow window (customer app + S
 
 1. Problem (45 s): account takeover and mule accounts; authorised-push and OTP-phishing scams in Pakistan's digital banking.
 2. Line 1, prevent (60 s): context-bound OTP + device-signed intent. Live: B1 swapped payee, honest 403.
-3. Line 2, detect and divert (75 s): Scenario A live, then B2 honey bot.
+3. Line 2, detect and divert (75 s): Scenario A live, then A2 (the attacker enrols their own phone: held, Sara texted), then B2 honey bot (no marker on the decoy).
 4. Network effect (45 s): indicator registry, bankB block, then the appeal: file in the app, Clear in the console, bankB allows immediately.
 5. Honest limits (45 s): simulated hardware keys, malware at the signing screen, coached victims, legal review needed for decoy sessions and shared flags.
 6. Ask (30 s): pilot with one bank sandbox.
@@ -22,6 +22,10 @@ Setup: `DEMO_MODE=true npm start`. Open `/` in a narrow window (customer app + S
 ## Reset between runs
 
 Lab: *Reset demo data*. If you only ran Scenario A, press *Unlock* on Sara in the console.
+
+## Bonus: "what if the attacker just verifies the device?" (30 s, likely Q&A)
+
+Run **Scenario A2** in the lab. If Sara already has a verified phone, a second device never becomes trusted by waiting: her phone has to sign for it, and she is texted. Be upfront about the case where she has no verified phone yet (see Limits: first device wins).
 
 ## Bonus: "what if you're wrong?" (30 s, good for Q&A)
 

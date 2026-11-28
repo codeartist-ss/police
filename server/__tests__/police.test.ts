@@ -131,9 +131,9 @@ describe('verifier + router end to end', () => {
     app = await startApp();
     const bot = app.agent('203.0.113.77');
     await bot.login('sara', 'demo1234');
-    const first = (await bot.call('GET', '/api/beneficiaries')).json.beneficiaries[0];
-    expect(first.h).toBe(1);
-    const r = await bot.call('POST', '/api/transfer', { payeeId: first.id, amount: 1000, currency: 'PKR', reference: 'auto' });
+    const list = (await bot.call('GET', '/api/beneficiaries')).json.beneficiaries;
+    const decoy = list.find((b: any) => b.name === 'Priority Savings'); // found by name here; the API itself marks nothing
+    const r = await bot.call('POST', '/api/transfer', { payeeId: decoy.id, amount: 1000, currency: 'PKR', reference: 'auto' });
     expect(r.status).toBe(200);
     expect(app.events('honey_touch')).toHaveLength(1);
   });
@@ -350,5 +350,102 @@ describe('5. delayed indicator for already-saved payees', () => {
     await divertSara(app);
     expect(lookupIndicator(app.db, app.cfg, 'ACC-9981-MULE', app.now())).not.toBeNull();
     expect(app.events('indicator_delayed')).toHaveLength(0);
+  });
+});
+
+describe('6. the SMS inbox and the decoy do not leak', () => {
+  it('the SMS inbox endpoint does not exist outside demo mode', async () => {
+    app = await startApp({ demo: false });
+    expect((await fetch(app.base + '/api/sms/sara')).status).toBe(404);
+  });
+  it('the payee list carries no decoy marker, and the decoy is not first', async () => {
+    app = await startApp();
+    const bot = app.agent('203.0.113.77');
+    await bot.login('sara', 'demo1234');
+    const r = await bot.call('GET', '/api/beneficiaries');
+    expect(JSON.stringify(r.json)).not.toMatch(/decoy|"h"/i);
+    expect(r.json.beneficiaries.some((b: any) => b.name === 'Priority Savings')).toBe(true); // an unverified session sees it
+    expect(r.json.beneficiaries[0].name).not.toBe('Priority Savings');
+    expect(Object.keys(r.json.beneficiaries[0]).sort()).toEqual(['account', 'id', 'name', 'note']);
+  });
+  it('a trusted device is never sent the decoy', async () => {
+    app = await startApp();
+    const { list } = await trustedSara(app);
+    expect(list.json.beneficiaries.some((b: any) => b.name === 'Priority Savings')).toBe(false);
+  });
+});
+
+describe('7. adding a device', () => {
+  const attackerWithPassword = async () => { const atk = app.agent('203.0.113.77'); await atk.login('sara', 'demo1234'); return atk; };
+
+  it('a first device waits out the cooling period and the customer is texted', async () => {
+    app = await startApp();
+    const a = app.agent();
+    await a.login('sara', 'demo1234');
+    const reg = await a.registerOwnDevice();
+    expect(reg.json.state).toBe('cooling');
+    const sms = (await a.call('GET', '/api/sms/sara')).json.messages;
+    expect(sms.some((m: any) => /new phone was added/.test(m.body))).toBe(true);
+  });
+
+  it('a second device is held for approval, never trusted by waiting, and the customer is texted', async () => {
+    app = await startApp();
+    await trustedSara(app);
+    const atk = await attackerWithPassword();
+    const reg = await atk.registerOwnDevice();
+    expect(reg.json.state).toBe('pending_approval');
+    app.advance(3_600_000);
+    expect((await atk.call('POST', '/api/intent/prepare', { kind: 'transfer', payeeId: 'b_s_ali', amount: 100 })).status).toBe(403);
+    const sms = (await atk.call('GET', '/api/sms/sara')).json.messages;
+    expect(sms.some((m: any) => /new device was added/.test(m.body))).toBe(true);
+    expect(app.events('device_held')).toHaveLength(1);
+  });
+
+  it('the attacker cannot approve their own device', async () => {
+    app = await startApp();
+    await trustedSara(app);
+    const atk = await attackerWithPassword();
+    await atk.registerOwnDevice();
+    const forged = await atk.call('POST', '/api/device/approve', { record: { kind: 'device_add', userId: 'u_sara', newDeviceId: atk.deviceId, newKey: 'x', approverId: atk.deviceId }, signature: 'AAAA' });
+    expect(forged.status).toBe(403);
+    const own = await atk.approveDevice(atk.deviceId); // signs with its own, untrusted key
+    expect(own.status).not.toBe(200);
+    expect(all(app.db, "SELECT state FROM devices WHERE id=?", atk.deviceId)[0].state).toBe('pending_approval');
+  });
+
+  it('a signature from the existing trusted phone approves the new one', async () => {
+    app = await startApp();
+    const { a } = await trustedSara(app);
+    const me = await a.call('GET', '/api/me');
+    expect(me.json.otherDevices).toEqual([]);
+    const second = app.agent();
+    await second.login('sara', 'demo1234');
+    await second.registerOwnDevice();
+    expect((await a.call('GET', '/api/me')).json.otherDevices).toHaveLength(1);
+    const ok = await a.approveDevice(second.deviceId);
+    expect(ok.status).toBe(200);
+    expect((await second.call('POST', '/api/intent/prepare', { kind: 'transfer', payeeId: 'b_s_ali', amount: 100 })).status).toBe(200);
+  });
+
+  it('a waiting device can be removed from a password session, a trusted one cannot', async () => {
+    app = await startApp();
+    const { a } = await trustedSara(app);
+    const atk = await attackerWithPassword();
+    await atk.registerOwnDevice();
+    expect((await a.call('POST', '/api/device/revoke', { deviceId: a.deviceId })).status).toBe(400);
+    expect((await atk.call('POST', '/api/device/revoke', { deviceId: a.deviceId })).status).toBe(400);
+    expect((await a.call('POST', '/api/device/revoke', { deviceId: atk.deviceId })).status).toBe(200);
+    expect(all(app.db, 'SELECT id FROM devices WHERE id=?', atk.deviceId)).toHaveLength(0);
+  });
+});
+
+describe('8. scenarios', () => {
+  it('A2 and B2 pass against a fresh server', async () => {
+    app = await startApp();
+    const { runScenario } = await import('../../sim/scenarios');
+    for (const n of ['A2', 'B2']) {
+      const r = await runScenario(n, app.base, app.cfg.adminToken);
+      expect(r.checks.filter((c) => !c.ok), n).toEqual([]);
+    }
   });
 });

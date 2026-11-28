@@ -18,6 +18,15 @@ const SCENARIOS: Record<string, { label: string; title: string; final: string; a
       { text: 'Police diverts the transfer and locks the real account.', done: has('/api/transfer') },
       { text: 'Bank B blocks the same mule account.', done: (s) => s.some(isBankB) },
     ] },
+  A2: { label: 'Scenario A2', title: 'Stolen password and code, attacker registers their own device', amount: 90000, to: 'the mule account',
+    final: 'The attacker never got a trusted device. The bank told Sara and no money moved.',
+    caps: [
+      { text: 'The attacker logs in with the stolen password and the phished code.', done: has('/api/login/verify') },
+      { text: 'The app says “Verify this device”, so the attacker registers their own phone.', done: has('/api/device/register') },
+      { text: 'The attacker tries to add the mule account and to approve their own phone.', done: has('/api/device/approve') },
+      { text: 'Police holds the new phone, because Sara already has a verified one, and texts her.', done: has('/api/device/approve') },
+      { text: 'The attacker tries to send Rs. 90,000 and is refused.', done: has('/api/transfer') },
+    ] },
   B1: { label: 'Scenario B1', title: 'A genuine signed payment, payee swapped afterwards', amount: 5000, to: 'Ali',
     final: 'Refused. The payment no longer matched what the phone signed.',
     caps: [
@@ -25,12 +34,12 @@ const SCENARIOS: Record<string, { label: string; title: string; final: string; a
       { text: 'The attacker swaps the payee in the transfer request.', done: has('/api/transfer') },
       { text: 'Police sees the mismatch and refuses it.', done: has('/api/transfer') },
     ] },
-  B2: { label: 'Scenario B2', title: 'A bot sends to the first payee it finds', amount: 25000, to: 'Priority Savings',
-    final: 'The bot saw success. The first payee was a decoy, and it gave the bot away.',
+  B2: { label: 'Scenario B2', title: 'A bot test-sends to every saved payee', amount: 25000, to: 'Priority Savings',
+    final: 'The bot saw one payment succeed. That payee was a decoy, and it gave the bot away.',
     caps: [
       { text: 'The bot logs in with the stolen password and code.', done: has('/api/login/verify') },
-      { text: 'The bot loads the payee list and takes the first entry.', done: has('/api/beneficiaries', 'GET') },
-      { text: 'The bot sends Rs. 25,000 to that entry.', done: has('/api/transfer') },
+      { text: 'The bot loads the payee list. Nothing marks any entry as special.', done: has('/api/beneficiaries', 'GET') },
+      { text: 'The bot tries Rs. 25,000 to each saved payee in turn.', done: has('/api/transfer') },
       { text: 'Police sees the decoy touched and diverts the transfer.', done: has('/api/transfer') },
     ] },
 };
@@ -38,6 +47,8 @@ const OPTIONS = Object.entries(SCENARIOS).map(([id, s]) => ({ id, label: s.label
 
 // What the attacker's screen shows. Only the response status and static copy: it must read as an ordinary success.
 function attackerRow(s: Step): string {
+  if (s.status >= 400) return 'Refused';
+  if (s.path === '/api/device/register') return 'Device registered';
   if (s.path === '/api/login') return 'Password accepted';
   if (s.path === '/api/login/verify') return 'Signed in';
   if (s.path === '/api/beneficiaries') return 'Payees loaded';
@@ -59,7 +70,7 @@ export function derive(before: any, after: any) {
   const sigs: string[] = [...new Set<string>(ev.flatMap((e: any) => e.signals))].sort((a, b) => Number(HARD.includes(b)) - Number(HARD.includes(a)));
   const diversion = of('diversion')[0];
   return {
-    sigs, diversion, rejected: of('request_rejected')[0], honey: of('honey_touch').length > 0, blocked: of('blocked_transfer')[0],
+    sigs, diversion, rejected: of('request_rejected')[0], honey: of('honey_touch').length > 0, blocked: of('blocked_transfer')[0], held: of('device_held')[0],
     user: diversion ? after.users.find((u: any) => u.id === diversion.userId)?.name : undefined,
     diverted: sum(of('diverted_transfer')), rejectedAmt: sum(of('request_rejected')), blockedAmt: sum(of('blocked_transfer')),
     mule: after.shadow[0]?.payeeAccount as string | undefined,
@@ -118,8 +129,9 @@ export default function Lab() {
     } catch { setStatus('Cannot reach the server.'); setRan(false); } finally { setBusy(false); }
   }
 
-  const transfer = att.find((s) => s.path === '/api/transfer');
-  const earlier = att.filter((s) => s.path !== '/api/transfer');
+  const transfers = att.filter((s) => s.path === '/api/transfer');
+  const transfer = transfers[transfers.length - 1];
+  const earlier = att.filter((s) => s !== transfer);
 
   return (
     <div className="lab-page">
@@ -161,12 +173,13 @@ export default function Lab() {
           <div className="screen">
             {!bankA && !bankB && <p className="muted">{ran ? 'Watching…' : 'Nothing yet.'}</p>}
             {bankA && d && <div className="group">
-              {d.honey && <Row title="Decoy payee touched" sub="A hidden entry that no real customer can see." />}
+              {d.honey && <Row title="Decoy payee touched" sub="An ordinary-looking entry that only unverified sessions are shown." />}
               {d.sigs.length > 0 && <Row title="Signals fired"><span className="chips">{d.sigs.map((s) => <span key={s} className={'chip ' + (HARD.includes(s) ? 'hard' : 'soft')}>{s}</span>)}</span></Row>}
               {d.diverted > 0 && <Row title="Transfer diverted" sub={`${rs(d.diverted)} went to a shadow ledger, not to the recipient.`} />}
               {d.diversion && <Row title="Real account locked" sub={`${d.user ?? 'The'} account is frozen.`} />}
+              {d.held && <Row title="New device held" sub="Sara already has a verified phone, so the attacker’s device needs her phone’s approval. Sara was sent an SMS." />}
               {d.rejected && <Row title="Request refused" sub="Nothing was sent, and the account stays open." />}
-              {(d.diverted > 0 || d.rejected) && <Row title="No real money moved" sub="The real ledger is untouched." />}
+              {(d.diverted > 0 || d.rejected || d.held) && <Row title="No real money moved" sub="The real ledger is untouched." />}
             </div>}
             {bankB && d?.blocked && <div className="group"><Row title="Bank B" sub={<>Payment of {rs(d.blocked.amount)} to <code className="acct">{d.mule ?? 'the flagged account'}</code> stopped by the shared registry.</>} tag={<span className="tag blocked slide">Blocked</span>} /></div>}
             {done && passed !== null && <p className="muted small">{passed ? 'All expected outcomes confirmed.' : 'Some expected outcomes did not occur.'}</p>}

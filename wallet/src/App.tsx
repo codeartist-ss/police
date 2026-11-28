@@ -224,10 +224,11 @@ export default function App() {
     if (!secure) { setMsg('Open this wallet over HTTPS to verify your device.'); return; }
     const s = await createSigner(username); const r = await client.registerDevice(s); if (!r.ok) setMsg(r.json.message); load();
   }
+  async function removeDevice(id: string) { await client.revokeDevice(id); load(); }
   async function skipWait() { if (me?.device) { await client.trustDeviceDemo(me.device.id); load(); } }
 
   const masked = me?.viewMode === 'masked';
-  const payees = bens.filter((b) => !b.h); // the hidden decoy (h:1) is never shown
+  const payees = masked ? [] : bens; // an unverified device sees no payee list at all, so nobody honest ever meets the decoy
   const balance = useCountUp(typeof me?.balance === 'number' ? me.balance : 0);
 
   return (
@@ -241,6 +242,11 @@ export default function App() {
           {step === 'password' && <div className="stepin" key="pw">
             <label className="field"><span>Password</span><input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && password && continuePassword()} /></label>
             {msg && <Notice tone="bad" role="alert">{msg}</Notice>}
+        {me?.otherDevices?.length > 0 && <Notice tone="warn" role="alert">
+          <b>Another device was just added to your account.</b>
+          <p>If this wasn’t you, remove it now.</p>
+          {me.otherDevices.map((d: any) => <button key={d.id} className="pill dark small" onClick={() => removeDevice(d.id)}>Remove device {String(d.id).slice(0, 8)}</button>)}
+        </Notice>}
             {!secure && <Notice tone="info" role="note">This page is on HTTP, so your browser can’t create a device key. You can sign in, but to verify your device open the HTTPS link.</Notice>}
             <button className="pill gold block" disabled={!password || busy} onClick={continuePassword}>{busy ? 'Checking' : 'Continue'}</button>
             {cfg.demoMode && <p className="muted small center">Demo password is prefilled. Synthetic data only.</p>}
@@ -267,12 +273,14 @@ export default function App() {
         {masked && <Notice tone="warn">
           <b>Verify this device to send money.</b>
           {!me?.device && <><p>Your balance and sending stay hidden until the bank verifies this device.</p><button className="pill dark small" onClick={secureDevice}>Verify this device</button></>}
+          {me?.device?.state === 'pending_approval' && <p>This phone is waiting for approval from your already verified phone.</p>}
           {cooling && <><p>The bank is verifying this device. Ready in {remaining}s.</p><div className="bar" aria-hidden="true"><i style={{ transform: `scaleX(${Math.min(1, Math.max(0.04, 1 - remaining / Math.max(1, me?.coolingSeconds ?? 30)))})` }} /></div>{cfg.demoMode && <button className="textbtn dark" onClick={skipWait}>Skip wait (demo only)</button>}</>}
         </Notice>}
 
         <section>
           <h2 className="sec">Payees</h2>
-          {me && payees.length === 0 && <p className="muted">No payees yet.</p>}
+          {me && masked && <p className="muted">Your payees appear once this device is verified.</p>}
+          {me && !masked && payees.length === 0 && <p className="muted">No payees yet.</p>}
           <div className="payees">
             {payees.map((b) => <button key={b.id} className="payee" disabled={masked} onClick={() => setSheet(b.id)}><span className="avatar">{b.name[0]}</span><span>{b.name}</span></button>)}
           </div>

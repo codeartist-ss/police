@@ -55,6 +55,22 @@ export class Agent {
     await this.call('POST', '/api/demo/trust-device', { deviceId: this.deviceId });
   }
 
+  /** Create a device key and register it WITHOUT any demo shortcut: what a real attacker following the app's prompt does. */
+  async registerOwnDevice(label?: string, note?: string): Promise<CallResult> {
+    const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    this.priv = privateKey;
+    this.deviceId = 'sim-' + crypto.randomBytes(6).toString('hex');
+    const body = { deviceId: this.deviceId, publicKeyJwk: publicKey.export({ format: 'jwk' }) };
+    return label ? this.step(label, note ?? '', 'POST', '/api/device/register', body) : this.call('POST', '/api/device/register', body);
+  }
+
+  /** From an already-trusted device: fetch the record for a waiting device, sign it, and submit the approval. */
+  async approveDevice(newDeviceId: string): Promise<CallResult> {
+    const prep = await this.call('POST', '/api/device/approve/prepare', { deviceId: newDeviceId, approverId: this.deviceId });
+    if (!prep.json.record) return prep;
+    return this.call('POST', '/api/device/approve', { record: prep.json.record, signature: this.sign(prep.json.record) });
+  }
+
   /** Share another agent's device identity (same key, same device id): models two sessions from one enrolled phone. */
   adopt(from: Agent) { this.priv = from.priv; this.deviceId = from.deviceId; }
 

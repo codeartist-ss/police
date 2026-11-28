@@ -37,7 +37,7 @@ See `docs/DEMO.md` for the 2-minute video script and the 5-minute pitch outline.
 
 1. **Honest customer.** Open `/`, sign in as Sara (code appears in the SMS panel). Limited mode banner: balance masked, sending refused with "Verify this device to send money". Tap *Verify this device*; after the 30 s cooling period she can send. The confirmation screen shows exactly the fields her device signs; she approves, enters the OTP bound to that request, and the transfer executes.
 2. **Open `/lab`.** Run **Scenario A**: stolen password and OTP, no device key. The attacker sees success; the console shows the diversion, the locked account, the shadow ledger entry, the published indicator, and bankB blocking the mule.
-3. **Scenario B1** (payee swapped after signing): honest 403, `payload_mismatch`. **Scenario B2** (bot sends to `beneficiaries[0]`): `honey_touch`.
+3. **Scenario A2** (the attacker follows the app's prompt and registers their own phone): Sara already has a verified phone, so the new one is held for approval. Adding a payee, self-approval and sending are all refused, Sara gets an SMS, and no money moves. **Scenario B1** (payee swapped after signing): honest 403, `payload_mismatch`. **Scenario B2** (a bot test-sends to every saved payee): the payee list carries no marker, one entry is a decoy, and touching it gives `honey_touch`.
 4. **Appeal.** In the customer app switch to bankB, enroll Bilal's device, send to "Quick Loans Agent" (the mule): blocked with an appeal button. File the appeal, press *Clear* in the console, send again: allowed.
 5. *Reset demo data* in the lab (and *Unlock* in the console) to run it again.
 
@@ -51,6 +51,16 @@ Signals. Hard: `otp_context_mismatch`, `replay`, `sig_invalid`, `payload_mismatc
 | Unproven device, no hard signal | Limited mode (masked, transfers refused) |
 | Exactly one hard signal, nothing else | Honest 403 and an alert, no diversion |
 | Hard signal plus any second signal, on an unproven session or invalid signature | Shadow diversion |
+
+Adding a device:
+
+| Situation | Outcome |
+|---|---|
+| Customer has no trusted device | New device waits out the cooling period; customer is texted and can remove it from the app while it waits |
+| Customer already has a trusted device | New device is held (`pending_approval`) and never becomes trusted by waiting; the existing phone must sign an approval record that shows the new device's id and key; customer is texted |
+| Removing a device from a password session | Allowed only for a waiting device. A trusted device cannot be evicted by someone who only has the password |
+
+The payee list has no decoy marker. A session on a trusted device is never sent the decoy; an unverified session gets it as an ordinary entry (same fields, not first). The wallet shows no payee list at all while a device is unverified.
 
 If the verifier throws, Police degrades: transfers up to Rs. 5,000 are held for review (no money moves), anything larger or any other change is refused. It never fails open.
 
@@ -84,7 +94,7 @@ The recovery paths below are implemented and tested in the API. The redesigned C
 - **Review a diverted session.** In *Cases*, after staff confirm the customer's identity out of band: **Customer verified** unlocks the account and clears the indicators; **…and replay transfers** also sends the shadow transfers for real and keeps payees added in that session; **Confirm fraud** keeps the indicator and the lock. Either way the diverted session ends, and a case can only be reviewed once.
 - **"Why is my account on hold?"** A customer who hits the hold message can open this screen and send a request to staff (*Customer hold requests* in the console). The wording never mentions decoys or shadow sessions.
 - **Delayed indicators.** If the payee in a diverted request was already saved by the customer, the indicator is held back for `INDICATOR_DELAY_SECONDS` before other banks see it, so one odd session cannot instantly blacklist a real contact. New payees are flagged immediately.
-- **Honey control and trusted devices.** A trusted device that touches the hidden control gets an honest 403, not a diversion.
+- **Honey control and trusted devices.** A trusted device that touches the hidden control gets an honest 403, not a diversion. Trusted devices are not sent the decoy payee at all.
 
 ## Layout
 
@@ -107,5 +117,10 @@ All application code was written for this project. External libraries:
 - Malware that controls the signing screen can still obtain a **genuine signature** on what the user sees. Police ties the signature to the displayed fields; it cannot tell that the user was deceived about them.
 - Customers who **knowingly approve** a scam are only partly covered. Context binding and the cooling period help, but a customer who is coached into signing a real intent will pass the verifier.
 - **Recovery is manual.** Reviewing a case relies on staff verifying the customer out of band; the prototype does not model that check, a password reset after confirmed fraud, or customer notification.
-- **SMS is simulated.** The inbox endpoint (`/api/sms/:username`) exists only to make the demo visible and would not exist in production. Network-change detection is simulated with a header, and there is no login rate limiting beyond OTP attempt caps.
+- **SMS is simulated.** The inbox endpoint (`/api/sms/:username`) exists only to make the demo visible: it returns 404 unless `DEMO_MODE=true`, and would not exist in production. Network-change detection is simulated with a header, and there is no login rate limiting beyond OTP attempt caps.
+- **First device wins.** If the customer has never enrolled a phone, an attacker with the password and login code can enrol first. The defences are the cooling period (30 s in the demo; days in production), the SMS to the customer and the in-app removal button. Real deployments should bind the first device at onboarding, not at login.
+- **Diversion can be used to lock someone out.** Anyone with the password who trips a hard signal locks the real account until staff review it. Review is manual.
+- **The shared registry is not private from its members.** Indicators are HMACs of account numbers under one shared secret, so any member bank can test guesses and sign indicators. A real network needs per-bank keys, signed submissions and a quorum or review before an indicator blocks anyone.
+- **The decoy only catches scripts that probe saved payees.** A human attacker on an unverified session is refused everywhere and never has to touch it.
+- **Demo deployment is public.** The admin token and demo endpoints are open on the demo URL by design.
 - **Legal questions need counsel**: serving decoy (shadow) sessions to suspected attackers, and sharing cross-bank flags (even as HMACs), raise liability, privacy and data-protection issues that this prototype does not resolve.

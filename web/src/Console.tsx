@@ -8,7 +8,7 @@ const META: Record<string, { title: string; sev: Sev }> = {
   diversion: { title: 'Session diverted', sev: 'bad' }, diverted_transfer: { title: 'Transfer diverted', sev: 'bad' },
   honey_touch: { title: 'Decoy touched', sev: 'bad' }, blocked_transfer: { title: 'Bank B blocked a payment', sev: 'bad' },
   request_rejected: { title: 'Request refused', sev: 'warn' }, otp_context_mismatch: { title: 'Code used out of context', sev: 'warn' }, appeal_created: { title: 'Appeal filed', sev: 'warn' },
-  appeal_cleared: { title: 'Appeal cleared', sev: 'ok' }, account_unlocked: { title: 'Account unlocked', sev: 'ok' },
+  appeal_cleared: { title: 'Appeal cleared', sev: 'ok' }, device_held: { title: 'New device held for approval', sev: 'warn' }, account_unlocked: { title: 'Account unlocked', sev: 'ok' },
 };
 const Logo = () => <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#2d2f7a" /><path d="M16 5l3.2 7.3 7.9.7-6 5.3 1.8 7.8L16 21.6l-6.9 4.1 1.8-7.8-6-5.3 7.9-.7z" fill="#f5b942" /></svg>;
 const Chips = ({ s }: { s: string[] }) => s.length === 0 ? <p className="muted">No signals on this event.</p> : <div className="chips">{s.map((x) => <span key={x} className={'chip ' + (HARD.includes(x) ? 'hard' : 'soft')}>{x}</span>)}</div>;

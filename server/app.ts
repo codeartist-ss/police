@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { BANKS, type Config } from './config';
 import { all, get, resetAndSeed, run, type DB, type Row } from './db';
-import { checkPassword, safeEqual } from './crypto';
+import { checkPassword, safeEqual, verifySignature } from './crypto';
 import { canonicalize } from './canonical';
 import { sha256hex } from './crypto';
 import { issueOtp, markOtpUsed, verifyOtp, type OtpPurpose, type OtpResult } from './otp';
@@ -48,6 +48,14 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
     if (d.state === 'cooling' && c.now() >= d.trustedAfter) { run(db, "UPDATE devices SET state='trusted' WHERE id=?", id); d.state = 'trusted'; }
     return d;
   }
+  /** Out-of-band notice to the customer's phone (simulated inbox). Never contains a 6-digit code. */
+  const notify = (user: Row, sessionId: string | null, body: string) =>
+    run(db, 'INSERT INTO sms(userId,sessionId,body,createdAt) VALUES (?,?,?,?)', user.id, sessionId, body, c.now());
+  const trustedDevicesOf = (userId: string): Row[] =>
+    all(db, 'SELECT id FROM devices WHERE userId=?', userId).map((d) => getDevice(d.id)!).filter((d) => d.state === 'trusted');
+  /** Devices on the account that are not trusted yet (waiting out the cooling period, or waiting for approval). */
+  const waitingDevicesOf = (userId: string): Row[] =>
+    all(db, 'SELECT id FROM devices WHERE userId=?', userId).map((d) => getDevice(d.id)!).filter((d) => d.state === 'cooling' || d.state === 'pending_approval');
   const viewModeOf = (sess: Row) => (sess.class === 'shadow' ? sess.viewMode : getDevice(sess.deviceId)?.state === 'trusted' ? 'full' : 'masked');
   const shadowSum = (sess: Row): number => get(db, 'SELECT COALESCE(SUM(amount),0) s FROM ledger_shadow WHERE sessionId=?', sess.id)!.s;
   const balanceFor = (sess: Row, user: Row) => (sess.class === 'shadow' ? user.balance - shadowSum(sess) : user.balance);
@@ -81,8 +89,8 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
   // ---------- public ----------
   app.get('/api/config', (_req, res) => res.json({ demoMode: cfg.demoMode, coolingSeconds: cfg.coolingSeconds }));
 
-  // Simulated phone inbox. A real deployment has no such endpoint; the SMS gateway is out of scope.
-  app.get('/api/sms/:username', (req, res) => {
+  // Simulated phone inbox: demo mode only (404 otherwise). A real deployment has no such endpoint; the SMS gateway is out of scope.
+  app.get('/api/sms/:username', demoOnly, (req, res) => {
     const u = get(db, 'SELECT id FROM users WHERE username=?', String(req.params.username).toLowerCase());
     if (!u) { res.json({ messages: [] }); return; }
     res.json({ messages: all(db, 'SELECT id, body, createdAt ts FROM sms WHERE userId=? ORDER BY id DESC LIMIT 8', u.id) });
@@ -133,15 +141,20 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
       balance: full ? balanceFor(sess, user) : null,
       dailyLimit: full ? user.dailyLimit : null,
       device: dev ? { id: dev.id, state: dev.state, trustedAfter: dev.trustedAfter } : null,
+      otherDevices: waitingDevicesOf(user.id).filter((d) => d.id !== sess.deviceId).map((d) => ({ id: d.id, state: d.state, createdAt: d.createdAt })),
       now: c.now(), coolingSeconds: cfg.coolingSeconds,
     });
   });
 
+  // The decoy carries no flag, no marker note and no special position. Sessions on a trusted device never receive it,
+  // so the real app has nothing to hide; a session that is not on a trusted device (or is already diverted) gets it
+  // as an ordinary-looking payee, so a script that probes saved payees can touch it.
   app.get('/api/beneficiaries', auth, (req, res) => {
     const { sess, user } = req as any;
     const full = viewModeOf(sess) === 'full';
-    const rows = all(db, 'SELECT * FROM beneficiaries WHERE userId=? AND (sessionId IS NULL OR sessionId=?) ORDER BY isDecoy DESC, createdAt, id', user.id, sess.id);
-    res.json({ beneficiaries: rows.map((b) => ({ id: b.id, name: b.name, account: full ? b.account : maskAcct(b.account), note: b.note, ...(b.isDecoy ? { h: 1 } : {}) })) });
+    const proven = sess.class !== 'shadow' && getDevice(sess.deviceId)?.state === 'trusted';
+    const rows = all(db, `SELECT * FROM beneficiaries WHERE userId=? AND (sessionId IS NULL OR sessionId=?)${proven ? ' AND isDecoy=0' : ''} ORDER BY createdAt, id`, user.id, sess.id);
+    res.json({ beneficiaries: rows.map((b) => ({ id: b.id, name: b.name, account: full ? b.account : maskAcct(b.account), note: b.note })) });
   });
 
   app.get('/api/transactions', auth, (req, res) => {
@@ -166,12 +179,63 @@ export function createApp(p: { db: DB; cfg: Config; now?: () => number; verifier
     const existing = get(db, 'SELECT * FROM devices WHERE id=?', deviceId);
     if (existing && existing.userId !== user.id) { res.status(409).json({ error: 'conflict', message: 'That device id is already registered.' }); return; }
     if (!existing) {
-      run(db, "INSERT INTO devices VALUES (?,?,?, 'cooling', ?, ?)", deviceId, user.id, JSON.stringify(jwk), c.now() + cfg.coolingSeconds * 1000, c.now());
-      logEvent({ type: 'device_enrolled', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `new device ${deviceId.slice(0, 8)} in ${cfg.coolingSeconds}s cooling period` });
+      // A device added while the customer already has a trusted one never becomes trusted by waiting: the existing
+      // device has to sign for it. A first device waits out the cooling period instead. Either way the customer is told.
+      const needsApproval = trustedDevicesOf(user.id).length > 0;
+      run(db, 'INSERT INTO devices VALUES (?,?,?,?,?,?)', deviceId, user.id, JSON.stringify(jwk), needsApproval ? 'pending_approval' : 'cooling', needsApproval ? 0 : c.now() + cfg.coolingSeconds * 1000, c.now());
+      if (needsApproval) {
+        logEvent({ type: 'device_held', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `new device ${deviceId.slice(0, 8)} held: needs approval from an existing trusted device` });
+        notify(user, sess.id, `${bankName(user)}: a new device was added to your account. It cannot send money unless you approve it from your verified phone. Not you? Open the app and remove it.`);
+      } else {
+        logEvent({ type: 'device_enrolled', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `new device ${deviceId.slice(0, 8)} in ${cfg.coolingSeconds}s cooling period` });
+        notify(user, sess.id, `${bankName(user)}: a new phone was added to your account and can send money after a short waiting period. Not you? Open the app and remove it.`);
+      }
     }
     run(db, 'UPDATE sessions SET deviceId=? WHERE id=?', deviceId, sess.id);
     const d = getDevice(deviceId)!;
     res.json({ state: d.state, trustedAfter: d.trustedAfter });
+  });
+
+  // The record an existing trusted device signs to approve another one. The server rebuilds it from its own data
+  // (the phone shows these fields to the customer) and never trusts a client-built copy.
+  const approvalRecord = (userId: string, nd: Row, approverId: string) =>
+    ({ kind: 'device_add', userId, newDeviceId: nd.id, newKey: sha256hex(canonicalize(JSON.parse(nd.publicKeyJwk))), approverId });
+
+  app.post('/api/device/approve/prepare', auth, (req, res) => {
+    const { user } = req as any;
+    const nd = get(db, "SELECT * FROM devices WHERE id=? AND userId=? AND state='pending_approval'", String(req.body?.deviceId ?? ''), user.id);
+    const ap = getDevice(String(req.body?.approverId ?? ''));
+    if (!nd || !ap || ap.userId !== user.id || ap.state !== 'trusted') { res.status(400).json({ error: 'bad_request', message: 'Nothing to approve.' }); return; }
+    res.json({ record: approvalRecord(user.id, nd, ap.id) });
+  });
+
+  app.post('/api/device/approve', auth, (req, res) => {
+    const { sess, user } = req as any;
+    const { record, signature } = req.body ?? {};
+    const nd = get(db, "SELECT * FROM devices WHERE id=? AND userId=? AND state='pending_approval'", String(record?.newDeviceId ?? ''), user.id);
+    const ap = getDevice(String(record?.approverId ?? ''));
+    const ok = !!nd && !!ap && ap.userId === user.id && ap.state === 'trusted' && typeof signature === 'string'
+      && canonicalize(record) === canonicalize(approvalRecord(user.id, nd, ap.id))
+      && verifySignature(JSON.parse(ap.publicKeyJwk), canonicalize(record), signature);
+    if (!ok) {
+      logEvent({ type: 'request_rejected', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: 'device approval refused: no valid signature from a trusted device' });
+      res.status(403).json({ error: 'forbidden', message: 'This device could not be approved.' }); return;
+    }
+    run(db, "UPDATE devices SET state='trusted', trustedAfter=? WHERE id=?", c.now(), nd!.id);
+    logEvent({ type: 'device_approved', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `device ${nd!.id.slice(0, 8)} approved by ${ap!.id.slice(0, 8)}` });
+    res.json({ state: 'trusted' });
+  });
+
+  // Removes a device that is still waiting (cooling or pending approval). A trusted device is never removable from a
+  // password session: that would let a password thief evict the real phone.
+  app.post('/api/device/revoke', auth, (req, res) => {
+    const { sess, user } = req as any;
+    const d = getDevice(String(req.body?.deviceId ?? ''));
+    if (!d || d.userId !== user.id || (d.state !== 'cooling' && d.state !== 'pending_approval')) { res.status(400).json({ error: 'bad_request', message: 'That device cannot be removed here.' }); return; }
+    run(db, 'DELETE FROM devices WHERE id=?', d.id);
+    run(db, 'UPDATE sessions SET deviceId=NULL WHERE deviceId=?', d.id);
+    logEvent({ type: 'device_revoked', userId: user.id, sessionId: sess.id, bankId: user.bankId, detail: `waiting device ${d.id.slice(0, 8)} removed` });
+    res.json({ ok: true });
   });
 
   // ---------- signed intents + OTP ----------

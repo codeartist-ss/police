@@ -74,11 +74,11 @@ export function resetAndSeed(db: DB, now = Date.now()) {
     const b = db.prepare('INSERT INTO beneficiaries VALUES (?,?,?,?,?,?,NULL,?)');
     b.run('b_s_ali', 'u_sara', 'Ali', 'ACC-1002-ALI', 'Freelance client', 0, now);
     b.run('b_s_hira', 'u_sara', 'Hira', 'ACC-1003-HIRA', 'Friend', 0, now + 1);
-    b.run('b_s_land', 'u_sara', 'Landlord', 'ACC-1004-LANDLORD', 'Monthly rent', 0, now + 2);
-    b.run('b_s_decoy', 'u_sara', 'Priority Savings', 'ACC-0000-DECOY-A', 'Decoy', 1, now + 3);
+    b.run('b_s_decoy', 'u_sara', 'Priority Savings', 'ACC-4417-PRIORITY', 'Savings account', 1, now + 2);
+    b.run('b_s_land', 'u_sara', 'Landlord', 'ACC-1004-LANDLORD', 'Monthly rent', 0, now + 3);
     b.run('b_b_zain', 'u_bilal', 'Zain', 'ACC-2002-ZAIN', 'Cousin', 0, now);
-    b.run('b_b_loan', 'u_bilal', 'Quick Loans Agent', MULE_ACCOUNT, 'Online loan agent', 0, now + 1);
-    b.run('b_b_decoy', 'u_bilal', 'Priority Savings', 'ACC-0000-DECOY-B', 'Decoy', 1, now + 2);
+    b.run('b_b_decoy', 'u_bilal', 'Priority Savings', 'ACC-4418-PRIORITY', 'Savings account', 1, now + 1);
+    b.run('b_b_loan', 'u_bilal', 'Quick Loans Agent', MULE_ACCOUNT, 'Online loan agent', 0, now + 2);
     const l = db.prepare("INSERT INTO ledger_real VALUES (?,?,?,?,?,?,'completed',NULL,?)");
     const day = 86_400_000;
     l.run('TX-SEED01', 'u_sara', 'Landlord', 'ACC-1004-LANDLORD', 45000, 'October rent', now - 20 * day);

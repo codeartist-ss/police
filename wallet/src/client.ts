@@ -41,6 +41,13 @@ export function createClient(base = '', initialToken = '') {
     beneficiaries: () => call('GET', '/api/beneficiaries'),
     transactions: () => call('GET', '/api/transactions'),
     registerDevice: (s: Signer) => call('POST', '/api/device/register', { deviceId: s.deviceId, publicKeyJwk: s.publicJwk }),
+    revokeDevice: (deviceId: string) => call('POST', '/api/device/revoke', { deviceId }),
+    /** From an already verified phone: fetch the record for a waiting phone, sign it, submit the approval. */
+    async approveDevice(newDeviceId: string, signer: Signer): Promise<ApiResult> {
+      const prep = await call('POST', '/api/device/approve/prepare', { deviceId: newDeviceId, approverId: signer.deviceId });
+      if (!prep.ok) return prep;
+      return call('POST', '/api/device/approve', { record: prep.json.record, signature: await signer.sign(canonicalize(prep.json.record)) });
+    },
     trustDeviceDemo: (deviceId: string) => call('POST', '/api/demo/trust-device', { deviceId }),
     requestOtp: (purpose: Kind, intentHash: string) => call('POST', '/api/otp/request', { purpose, intentHash }),
     /** prepare the intent on the server -> sign it on the device -> ask for the OTP bound to it */
